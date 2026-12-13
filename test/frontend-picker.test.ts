@@ -21,7 +21,12 @@ async function harness({ available = false, source = 'none', selectedSource = nu
   let chatId: string | null = 'chat'
   let rejectSource = false
   const settings = { kind: 'image', outputTarget: 'preview', step: { ...emptyStep('image'), source } }
-  const workflow = { id: 'wf', name: 'Source workflow', config: { workflow_api_json: { '1': { class_type: 'LoadImage', inputs: { image: '' } } }, field_mappings: [{ nodeId: '1', fieldName: 'image', mappedAs: 'init_image' }] } }
+  const workflow = { id: 'wf', name: 'Source workflow', config: {
+    workflow_api_json: { '1': { class_type: 'LoadImage', inputs: { image: 'workflow.png' } } },
+    field_mappings: [{ nodeId: '1', fieldName: 'image', mappedAs: 'init_image' }, { nodeId: '1', fieldName: 'image', mappedAs: 'custom' }],
+    field_options: { '1:image': ['workflow.png'] },
+  } }
+  const metadata = { comfyui_workflows: [workflow, { ...workflow, id: 'second', name: 'Second workflow' }] }
   const ctx = {
     ui: { registerDrawerTab: () => ({ root, setBadge() {}, destroy() {} }), registerInputBarAction: () => ({ onClick: () => () => {}, destroy() {} }) },
     dom: { addStyle: () => () => {} },
@@ -43,7 +48,7 @@ async function harness({ available = false, source = 'none', selectedSource = nu
       requests.push(request)
       queueMicrotask(() => {
         const result = request.type === 'qg_bootstrap' ? { supported: true, settings, selectedSource, assets: [{ id: 'generated', original_filename: 'image-gen-example.png' }], job: null,
-          catalog: { connections: [{ id: 'comfy', name: 'ComfyUI', provider: 'comfyui', metadata: { comfyui_workflows: [workflow] } }], presets: [] } }
+          catalog: { connections: [{ id: 'comfy', name: 'ComfyUI', provider: 'comfyui', metadata }, { id: 'other', name: 'Other ComfyUI', provider: 'comfyui', metadata }], presets: [] } }
           : request.type === 'qg_save' ? request.selection
           : { id: request.imageId, original_filename: 'upload.png', mime_type: 'image/png' }
         receive({ requestId: request.requestId, ok: !(request.type === 'qg_source_image' && rejectSource), result, error: 'Image unavailable' })
@@ -130,4 +135,24 @@ test('restored source from outside the generated list keeps its filename', async
   const h = await harness({ source: 'upload', selectedSource: { id: 'upload', original_filename: 'portrait.png' } })
   expect(h.sourceSelect().value).toBe('upload')
   expect(h.sourceSelect().selectedOptions[0]!.textContent).toBe('Selected image: portrait.png')
+})
+
+test.each([['Workflow', 'second'], ['ComfyUI connection', 'other']])('changing %s clears the source override', async (label, target) => {
+  const h = await harness({ available: true })
+  const select = (label: string) => [...h.root.querySelectorAll('label')].find((node) => node.textContent?.startsWith(label))!.querySelector('select')!
+  h.button().click(); await Bun.sleep(1)
+  h.result('selected', { imageId: 'upload' }); await Bun.sleep(1)
+  expect(h.sourceSelect().value).toBe('upload')
+  expect(select('image ·').disabled).toBe(true)
+
+  h.button().click(); await Bun.sleep(1)
+  const workflowControl = select(label)
+  workflowControl.value = target
+  workflowControl.dispatchEvent(new document.defaultView!.Event('change'))
+  expect(h.sourceSelect().value).toBe('none')
+  expect(select('image ·').disabled).toBe(false)
+  expect(select('image ·').value).toBe('workflow.png')
+  expect(h.emitted.some((event) => event.name === 'image_browser:picker:cancel')).toBe(true)
+  h.result('selected', { imageId: 'late-upload' }); await Bun.sleep(1)
+  expect(h.requests.filter((request) => request.type === 'qg_source_image')).toHaveLength(1)
 })

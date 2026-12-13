@@ -47,6 +47,9 @@ var styles = `
 .qg button,.qg input,.qg select,.qg textarea {font:inherit; color:inherit; background:var(--lumiverse-bg,rgba(0,0,0,.2)); border:1px solid var(--qg-border); border-radius:8px; padding:10px 12px; font-size:calc(13px * var(--lumiverse-font-scale,1)); min-height:36px}
 .qg input:not([type=checkbox]),.qg select,.qg textarea {width:100%; min-width:0} .qg textarea {min-height:72px; resize:vertical; line-height:1.5} .qg input[type=checkbox] {accent-color:var(--lumiverse-primary,#a78bfa); min-height:0}
 .qg button {cursor:pointer; font-weight:500; padding:8px 14px; background:transparent; color:var(--qg-muted); white-space:nowrap} .qg button:hover {background:var(--lumiverse-fill-subtle); color:var(--lumiverse-text)} .qg button:disabled {opacity:.5; cursor:default}
+.qg button.qg-outline {border-color:var(--lumiverse-primary-muted,#a78bfa)}
+.qg button.qg-outline:enabled:hover {border-color:var(--lumiverse-primary,#a78bfa)}
+.qg button.qg-outline:focus-visible {outline:2px solid var(--lumiverse-primary,#a78bfa); outline-offset:2px}
 .qg button.qg-primary {background:var(--lumiverse-primary,#237d8e); color:var(--lumiverse-primary-contrast,#fff); border-color:var(--lumiverse-primary,#237d8e)} .qg button.qg-primary:hover {background:var(--lumiverse-primary-hover,var(--lumiverse-primary,#237d8e))} .qg button.qg-danger {color:var(--lumiverse-danger,#f6a6a6)}
 .qg-step {border:1px solid var(--qg-border); border-radius:10px; padding:14px; background:var(--lumiverse-fill-subtle,rgba(255,255,255,.025))}
 .qg-browser-control {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:-6px 0 16px} .qg-browser-control small {flex:1 1 180px}
@@ -219,6 +222,18 @@ function setup(ctx) {
     }
     updateBrowserControl();
   }
+  function changeWorkflow(connectionId, workflowId) {
+    if (!draft || !state)
+      return;
+    const step = draft.step;
+    if (step.connectionId === connectionId && step.workflowId === workflowId)
+      return;
+    cancelPicker();
+    state.selectedSource = null;
+    draft.step = { ...step, connectionId, workflowId, source: "none", fields: {}, outputNodeId: "" };
+    changed();
+    render();
+  }
   function openImageBrowser() {
     if (!browserAvailable || picker || validatingSource || !draft)
       return;
@@ -298,22 +313,8 @@ function setup(ctx) {
       step.source = "none";
     const panel = el("section", "", "qg-step");
     const connections = state.catalog?.connections ?? [];
-    panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => {
-      step.connectionId = value;
-      step.workflowId = "";
-      step.fields = {};
-      step.outputNodeId = "";
-      defaultSelection(step);
-      changed();
-      render();
-    })));
-    panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => {
-      step.workflowId = value;
-      step.fields = {};
-      step.outputNodeId = "";
-      changed();
-      render();
-    })));
+    panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
+    panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
     panel.append(control("Main Preset", select([{ value: "", label: "Use active Main Preset" }, ...(state.catalog?.presets ?? []).map((p) => ({ value: p.id, label: p.name }))], step.presetId, (value) => {
       step.presetId = value;
       changed();
@@ -344,7 +345,7 @@ function setup(ctx) {
         render();
       })));
       const browserControl = el("div", "", "qg-browser-control");
-      browserButton = button("Image Browser", openImageBrowser);
+      browserButton = button("Image Browser", openImageBrowser, "qg-outline");
       browserHint = el("small");
       browserHint.id = "qg-image-browser-hint";
       browserButton.setAttribute("aria-describedby", browserHint.id);
@@ -406,7 +407,7 @@ function setup(ctx) {
           refreshingInputImages = false;
           render();
         }
-      });
+      }, "qg-outline");
       refreshImages.disabled = refreshingInputImages;
       fields.append(refreshImages);
     }

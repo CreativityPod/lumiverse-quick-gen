@@ -118,6 +118,15 @@ export function setup(ctx: SpindleFrontendContext) {
     catch (reason) { if (!disposed) throw reason } // The host can invalidate the frontend before teardown.
     updateBrowserControl()
   }
+  function changeWorkflow(connectionId: string, workflowId: string) {
+    if (!draft || !state) return
+    const step = draft.step
+    if (step.connectionId === connectionId && step.workflowId === workflowId) return
+    cancelPicker()
+    state.selectedSource = null
+    draft.step = { ...step, connectionId, workflowId, source: 'none', fields: {}, outputNodeId: '' }
+    changed(); render()
+  }
   function openImageBrowser() {
     if (!browserAvailable || picker || validatingSource || !draft) return
     picker = { requestId: uid(), step: draft.step, kind: draft.kind, connectionId: draft.step.connectionId, workflowId: draft.step.workflowId, source: draft.step.source, chatId: ctx.getActiveChat().chatId }
@@ -167,12 +176,8 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!acceptsSource) step.source = 'none'
     const panel = el('section', '', 'qg-step')
     const connections = state!.catalog?.connections ?? []
-    panel.append(control('ComfyUI connection', select([{ value: '', label: 'Choose a connection' }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => {
-      step.connectionId = value; step.workflowId = ''; step.fields = {}; step.outputNodeId = ''; defaultSelection(step); changed(); render()
-    })))
-    panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => {
-      step.workflowId = value; step.fields = {}; step.outputNodeId = ''; changed(); render()
-    })))
+    panel.append(control('ComfyUI connection', select([{ value: '', label: 'Choose a connection' }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ''))))
+    panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))))
     panel.append(control('Main Preset', select([{ value: '', label: 'Use active Main Preset' }, ...(state!.catalog?.presets ?? []).map((p) => ({ value: p.id, label: p.name }))], step.presetId, (value) => { step.presetId = value; changed() })))
     panel.append(control('Media type', select([{ value: 'image', label: 'Image' }, { value: 'video', label: 'Video' }], kind, (value) => { draft!.kind = value as MediaKind; changed(); render() })))
     const output = control('Output', select([
@@ -191,7 +196,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (state!.selectedSource?.id === step.source && !state!.assets.some((asset) => asset.id === step.source)) sourceItems.push({ value: step.source, label: `Selected image: ${state!.selectedSource.original_filename || step.source}` })
       panel.append(control('Source image override', select(sourceItems, step.source, (value) => { step.source = value; changed(); render() })))
       const browserControl = el('div', '', 'qg-browser-control')
-      browserButton = button('Image Browser', openImageBrowser)
+      browserButton = button('Image Browser', openImageBrowser, 'qg-outline')
       browserHint = el('small'); browserHint.id = 'qg-image-browser-hint'
       browserButton.setAttribute('aria-describedby', browserHint.id)
       browserControl.append(browserButton, browserHint); panel.append(browserControl)
@@ -234,7 +239,7 @@ export function setup(ctx: SpindleFrontendContext) {
           refreshingInputImages = false
           render()
         }
-      })
+      }, 'qg-outline')
       refreshImages.disabled = refreshingInputImages
       fields.append(refreshImages)
     }
