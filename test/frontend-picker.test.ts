@@ -2,11 +2,11 @@ import { afterEach, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
-import { emptyStep } from '../src/model'
+import { emptyStep, normalizeSettings, type Asset, type Settings } from '../src/model'
 
 let cleanup: (() => void) | undefined
 afterEach(() => { cleanup?.(); cleanup = undefined })
-async function harness({ available = false, source = 'none', selectedSource = null as any } = {}) {
+async function harness({ available = false, source = 'none', selectedSource = null, saved }: { available?: boolean; source?: string; selectedSource?: Pick<Asset, 'id' | 'original_filename'> | null; saved?: Settings } = {}) {
   const dom = new JSDOM('<div id="root"></div>')
   Object.assign(globalThis, { document: dom.window.document, HTMLElement: dom.window.HTMLElement, HTMLVideoElement: dom.window.HTMLVideoElement })
   const root = document.getElementById('root')!
@@ -20,13 +20,20 @@ async function harness({ available = false, source = 'none', selectedSource = nu
   let receive: (message: any) => void = () => {}
   let chatId: string | null = 'chat'
   let rejectSource = false
-  const settings = { kind: 'image', outputTarget: 'preview', step: { ...emptyStep('image'), source } }
+  let deferNextSource = false
+  let pendingSource: (() => void) | undefined
+  let settings: Settings = saved ?? { kind: 'image', outputTarget: 'preview', step: { ...emptyStep('image'), source } }
+  const inputImages = ['workflow.png', 'lumiverse-init-first.png', 'second.png']
   const workflow = { id: 'wf', name: 'Source workflow', config: {
     workflow_api_json: { '1': { class_type: 'LoadImage', inputs: { image: 'workflow.png' } } },
     field_mappings: [{ nodeId: '1', fieldName: 'image', mappedAs: 'init_image' }, { nodeId: '1', fieldName: 'image', mappedAs: 'custom' }],
     field_options: { '1:image': ['workflow.png'] },
   } }
-  const metadata = { comfyui_workflows: [workflow, { ...workflow, id: 'second', name: 'Second workflow' }] }
+  const metadata = { comfyui_workflows: [workflow, { id: 'second', name: 'Second workflow', config: {
+    ...workflow.config,
+    workflow_api_json: { '1': { class_type: 'LoadImageMask', inputs: { image: 'workflow.png' } } },
+    field_options: { '1:image': ['workflow.png', 'second.png'] },
+  } }] }
   const ctx = {
     ui: { registerDrawerTab: () => ({ root, setBadge() {}, destroy() {} }), registerInputBarAction: () => ({ onClick: () => () => {}, destroy() {} }) },
     dom: { addStyle: () => () => {} },
@@ -46,13 +53,17 @@ async function harness({ available = false, source = 'none', selectedSource = nu
     onBackendMessage(callback: typeof receive) { receive = callback; return () => {} },
     sendToBackend(request: any) {
       requests.push(request)
-      queueMicrotask(() => {
+      const reply = () => {
         const result = request.type === 'qg_bootstrap' ? { supported: true, settings, selectedSource, assets: [{ id: 'generated', original_filename: 'image-gen-example.png' }], job: null,
-          catalog: { connections: [{ id: 'comfy', name: 'ComfyUI', provider: 'comfyui', metadata }, { id: 'other', name: 'Other ComfyUI', provider: 'comfyui', metadata }], presets: [] } }
-          : request.type === 'qg_save' ? request.selection
+          catalog: { connections: [{ id: 'comfy', name: 'ComfyUI', provider: 'comfyui', metadata, inputImages }, { id: 'other', name: 'Other ComfyUI', provider: 'comfyui', metadata, inputImages }], presets: [] } }
+          : request.type === 'qg_save' ? (settings = normalizeSettings(request.selection))
           : { id: request.imageId, original_filename: 'upload.png', mime_type: 'image/png' }
         receive({ requestId: request.requestId, ok: !(request.type === 'qg_source_image' && rejectSource), result, error: 'Image unavailable' })
-      })
+      }
+      if (request.type === 'qg_source_image' && deferNextSource) {
+        deferNextSource = false
+        pendingSource = reply
+      } else queueMicrotask(reply)
     },
   } as unknown as SpindleFrontendContext
   const teardown = setup(ctx)
@@ -62,6 +73,8 @@ async function harness({ available = false, source = 'none', selectedSource = nu
   const sourceSelect = () => [...root.querySelectorAll('label')].find((node) => node.textContent?.startsWith('Source image override'))!.querySelector('select')!
   return { root, emitted, requests, emit, availability, button, sourceSelect,
     rejectSource() { rejectSource = true },
+    deferSource() { deferNextSource = true },
+    releaseSource() { pendingSource?.(); pendingSource = undefined },
     switchChat() { chatId = 'other'; emit('CHAT_SWITCHED', {}) },
     result(status: string, extra: any = {}) {
       const request = emitted.filter((event) => event.name === 'image_browser:picker:request').at(-1)!.payload
@@ -155,4 +168,81 @@ test.each([['Workflow', 'second'], ['ComfyUI connection', 'other']])('changing %
   expect(h.emitted.some((event) => event.name === 'image_browser:picker:cancel')).toBe(true)
   h.result('selected', { imageId: 'late-upload' }); await Bun.sleep(1)
   expect(h.requests.filter((request) => request.type === 'qg_source_image')).toHaveLength(1)
+})
+
+test('remembers each workflow’s image choices across switches and panel refresh', async () => {
+  const h = await harness({ available: true })
+  const select = (label: string) => [...h.root.querySelectorAll('label')].find((node) => node.textContent?.startsWith(label))!.querySelector('select')!
+  const choose = (label: string, value: string) => {
+    const menu = select(label)
+    menu.value = value
+    menu.dispatchEvent(new document.defaultView!.Event('change'))
+  }
+  const expectImages = (file: string, source: string) => {
+    expect(select('image ·').value).toBe(file)
+    expect(h.sourceSelect().value).toBe(source)
+  }
+  choose('image ·', 'lumiverse-init-first.png')
+  expect(h.requests.at(-1)).toMatchObject({ type: 'qg_save', selection: { step: { workflowId: 'wf', fields: { '1:image': 'lumiverse-init-first.png' } } } })
+  h.button().click(); await Bun.sleep(1)
+  h.result('selected', { imageId: 'upload' }); await Bun.sleep(1)
+  expectImages('lumiverse-init-first.png', 'upload')
+
+  choose('Workflow', 'second')
+  expectImages('workflow.png', 'none')
+  choose('image ·', 'second.png')
+  choose('Source image override', 'generated')
+  expect(h.requests.at(-1)).toMatchObject({ type: 'qg_save', selection: { step: { workflowId: 'second', source: 'generated', fields: { '1:image': 'second.png' } } } })
+  const refresh = [...h.root.querySelectorAll('button')].find((button) => button.textContent === 'Refresh')!
+  refresh.click(); await Bun.sleep(1)
+  expect(h.requests.filter((request) => request.type === 'qg_bootstrap').map((request) => request.pruneMissingWorkflows)).toEqual([false, true])
+  expectImages('second.png', 'generated')
+
+  choose('Workflow', 'wf'); await Bun.sleep(1)
+  expectImages('lumiverse-init-first.png', 'upload')
+  expect(h.sourceSelect().selectedOptions[0]!.textContent).toBe('Selected image: upload.png')
+  expect(select('image ·').disabled).toBe(true)
+  choose('Source image override', 'none')
+  expect(select('image ·').disabled).toBe(false)
+
+  choose('ComfyUI connection', 'other')
+  expectImages('workflow.png', 'none')
+  choose('ComfyUI connection', 'comfy')
+  expectImages('lumiverse-init-first.png', 'none')
+  choose('Workflow', 'second')
+  expectImages('second.png', 'generated')
+  expect(h.requests.some((request) => request.type === 'qg_start')).toBe(false)
+})
+
+test('a confirmed Image Browser selection is saved for its original workflow even after switching', async () => {
+  const h = await harness({ available: true })
+  const chooseWorkflow = (id: string) => {
+    const menu = [...h.root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('Workflow'))!.querySelector('select')!
+    menu.value = id
+    menu.dispatchEvent(new document.defaultView!.Event('change'))
+  }
+  h.deferSource()
+  h.button().click(); await Bun.sleep(1)
+  h.result('selected', { imageId: 'upload' })
+  chooseWorkflow('second')
+  h.releaseSource(); await Bun.sleep(1)
+  expect(h.sourceSelect().value).toBe('none')
+  expect(h.requests.at(-1)).toMatchObject({ type: 'qg_save', selection: {
+    step: { workflowId: 'second', source: 'none' },
+    workflowImages: [{ connectionId: 'comfy', workflowId: 'wf', source: 'upload' }],
+  } })
+  chooseWorkflow('wf'); await Bun.sleep(1)
+  expect(h.sourceSelect().value).toBe('upload')
+  expect(h.sourceSelect().selectedOptions[0]?.textContent).toBe('Selected image: upload.png')
+})
+
+test('restores the default workflow’s images after a missing active workflow is cleared', async () => {
+  const h = await harness({ saved: {
+    kind: 'image', outputTarget: 'preview', step: { ...emptyStep('image'), connectionId: 'comfy' },
+    workflowImages: [{ connectionId: 'comfy', workflowId: 'wf', fields: { '1:image': 'lumiverse-init-first.png' }, source: 'upload' }],
+  } })
+  const filename = [...h.root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('image ·'))!.querySelector('select')!
+  expect(filename.value).toBe('lumiverse-init-first.png')
+  expect(h.sourceSelect().value).toBe('upload')
+  expect(h.sourceSelect().selectedOptions[0]?.textContent).toBe('Selected image: upload.png')
 })

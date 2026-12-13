@@ -1,4 +1,4 @@
-// QuickGen 0.1.8 — generated from src/.
+// QuickGen 0.1.9 — generated from src/.
 
 // src/model.ts
 var emptyStep = (kind) => ({
@@ -45,9 +45,11 @@ function fieldControls(workflow, inputImages) {
     if (!["string", "number", "boolean"].includes(typeof value))
       return [];
     const key = `${mapping.nodeId}:${mapping.fieldName}`;
-    const inputImage = customKeys.has(key) && node?.class_type === "LoadImage" && mapping.fieldName === "image" && typeof value === "string";
+    const imageField = customKeys.has(key) && mapping.fieldName === "image" && typeof value === "string";
+    const inputImage = imageField && node?.class_type === "LoadImage";
     const options = (inputImage ? inputImages : undefined) ?? workflow.config.field_options?.[key] ?? [];
-    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options, inputImage }];
+    const imageChoice = imageField && (inputImage || options.length > 0);
+    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options, inputImage, imageChoice }];
   });
 }
 function normalizeRecipe(raw) {
@@ -134,7 +136,20 @@ function normalizeSettings(raw) {
   if (input?.kind !== "image" && input?.kind !== "video")
     throw new Error("Choose image or video output.");
   const recipe = normalizeRecipe({ id: "launcher", name: "QuickGen", [input.kind]: input.step });
-  return { kind: input.kind, step: recipe[input.kind], outputTarget: input.outputTarget === "chat_attachment" || input.outputTarget === "attach_to_message" ? input.outputTarget : "preview" };
+  const workflowImages = [];
+  for (const entry of Array.isArray(input.workflowImages) ? input.workflowImages : []) {
+    if (!entry || typeof entry.connectionId !== "string" || !entry.connectionId || typeof entry.workflowId !== "string" || !entry.workflowId)
+      continue;
+    const fields = Object.fromEntries(Object.entries(entry.fields ?? {}).filter(([, value]) => typeof value === "string"));
+    const source = typeof entry.source === "string" && entry.source ? entry.source : "none";
+    workflowImages.push({ connectionId: entry.connectionId, workflowId: entry.workflowId, source, fields });
+  }
+  return {
+    kind: input.kind,
+    step: recipe[input.kind],
+    outputTarget: input.outputTarget === "chat_attachment" || input.outputTarget === "attach_to_message" ? input.outputTarget : "preview",
+    ...workflowImages.length ? { workflowImages } : {}
+  };
 }
 function chatContent(result) {
   const url = `/api/v1/images/${encodeURIComponent(result.imageId)}`;
@@ -172,6 +187,30 @@ function withSettings(userId, work) {
     if (locks.get(userId) === pending)
       locks.delete(userId);
   });
+}
+async function pruneMissingWorkflows(userId) {
+  const selection = await settings(userId);
+  const step = selection.step;
+  const remembered = selection.workflowImages ?? [];
+  const ids = new Set(remembered.map((entry) => entry.connectionId));
+  if (step.connectionId)
+    ids.add(step.connectionId);
+  const connections = new Map(await Promise.all([...ids].map(async (id) => [id, await spindle.imageGen.getConnection(id, userId)])));
+  const hasWorkflow = (connectionId, workflowId) => workflows(connections.get(connectionId) ?? undefined).some((workflow) => workflow.id === workflowId);
+  const kept = remembered.filter((entry) => hasWorkflow(entry.connectionId, entry.workflowId));
+  const connectionMissing = !!step.connectionId && !connections.get(step.connectionId);
+  const workflowMissing = !!step.connectionId && !!step.workflowId && !hasWorkflow(step.connectionId, step.workflowId);
+  if (kept.length === remembered.length && !connectionMissing && !workflowMissing)
+    return selection;
+  if (kept.length)
+    selection.workflowImages = kept;
+  else
+    delete selection.workflowImages;
+  if (connectionMissing || workflowMissing) {
+    selection.step = { ...step, connectionId: connectionMissing ? "" : step.connectionId, workflowId: "", fields: {}, source: "none", outputNodeId: "" };
+  }
+  await spindle.userStorage.setJson(STATE_PATH, selection, { userId });
+  return selection;
 }
 async function catalog(userId) {
   if (!supported())
@@ -389,9 +428,10 @@ spindle.onFrontendMessage(async (payload, userId) => {
     let result;
     switch (message.type) {
       case "qg_bootstrap": {
-        const selection = await settings(userId);
+        const available = spindle.permissions.has("image_gen") && supported() ? await catalog(userId) : null;
+        const selection = message.pruneMissingWorkflows === true && available ? await withSettings(userId, () => pruneMissingWorkflows(userId)) : await settings(userId);
         const selectedSource = ["none", "last"].includes(selection.step.source) ? null : await sourceImage(selection.step.source, userId).catch(() => null);
-        result = { supported: supported(), settings: selection, catalog: spindle.permissions.has("image_gen") && supported() ? await catalog(userId) : null, assets: await assets(userId), selectedSource, job: await lastJob(userId) };
+        result = { supported: supported(), settings: selection, catalog: available, assets: await assets(userId), selectedSource, job: await lastJob(userId) };
         break;
       }
       case "qg_source_image":

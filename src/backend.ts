@@ -23,6 +23,28 @@ function withSettings<T>(userId: string, work: () => Promise<T>): Promise<T> {
   locks.set(userId, pending)
   return pending.finally(() => { if (locks.get(userId) === pending) locks.delete(userId) })
 }
+async function pruneMissingWorkflows(userId: string): Promise<Settings> {
+  const selection = await settings(userId)
+  const step = selection.step
+  const remembered = selection.workflowImages ?? []
+  const ids = new Set(remembered.map((entry) => entry.connectionId))
+  if (step.connectionId) ids.add(step.connectionId)
+  // The catalog only lists the first page. Check saved connection IDs directly before removing preferences.
+  const connections = new Map(await Promise.all([...ids].map(async (id) => [id, await spindle.imageGen.getConnection(id, userId)] as const)))
+  const hasWorkflow = (connectionId: string, workflowId: string) => workflows(connections.get(connectionId) ?? undefined).some((workflow) => workflow.id === workflowId)
+  const kept = remembered.filter((entry) => hasWorkflow(entry.connectionId, entry.workflowId))
+  const connectionMissing = !!step.connectionId && !connections.get(step.connectionId)
+  const workflowMissing = !!step.connectionId && !!step.workflowId && !hasWorkflow(step.connectionId, step.workflowId)
+  if (kept.length === remembered.length && !connectionMissing && !workflowMissing) return selection
+
+  if (kept.length) selection.workflowImages = kept
+  else delete selection.workflowImages
+  if (connectionMissing || workflowMissing) {
+    selection.step = { ...step, connectionId: connectionMissing ? '' : step.connectionId, workflowId: '', fields: {}, source: 'none', outputNodeId: '' }
+  }
+  await spindle.userStorage.setJson(STATE_PATH, selection, { userId })
+  return selection
+}
 async function catalog(userId: string): Promise<Catalog> {
   if (!supported()) throw new Error('QuickGen requires Lumiverse v1.2.4 or newer with the QuickGen APIs. Use a build containing those changes and restart Lumiverse.')
   const [presets, connections] = await Promise.all([
@@ -201,15 +223,18 @@ async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job
 }
 
 spindle.onFrontendMessage(async (payload, userId) => {
-  const message = payload as { type?: string; requestId?: string; selection?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown } | null
+  const message = payload as { type?: string; requestId?: string; selection?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown; pruneMissingWorkflows?: unknown } | null
   if (!userId || !message?.type?.startsWith('qg_') || !message.requestId) return
   try {
     let result: unknown
     switch (message.type) {
       case 'qg_bootstrap': {
-        const selection = await settings(userId)
+        const available = spindle.permissions.has('image_gen') && supported() ? await catalog(userId) : null
+        const selection = message.pruneMissingWorkflows === true && available
+          ? await withSettings(userId, () => pruneMissingWorkflows(userId))
+          : await settings(userId)
         const selectedSource = ['none', 'last'].includes(selection.step.source) ? null : await sourceImage(selection.step.source, userId).catch(() => null)
-        result = { supported: supported(), settings: selection, catalog: spindle.permissions.has('image_gen') && supported() ? await catalog(userId) : null, assets: await assets(userId), selectedSource, job: await lastJob(userId) }
+        result = { supported: supported(), settings: selection, catalog: available, assets: await assets(userId), selectedSource, job: await lastJob(userId) }
         break
       }
       case 'qg_source_image': result = await sourceImage(message.imageId, userId); break
