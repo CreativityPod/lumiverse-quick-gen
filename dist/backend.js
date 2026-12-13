@@ -1,4 +1,4 @@
-// QuickGen 0.1.7 — generated from src/.
+// QuickGen 0.1.8 — generated from src/.
 
 // src/model.ts
 var emptyStep = (kind) => ({
@@ -26,7 +26,7 @@ function supportsSourceImage(workflow) {
     return mapping.mappedAs === "init_image" && !!node?.inputs && Object.hasOwn(node.inputs, mapping.fieldName);
   }) ?? false;
 }
-function fieldControls(workflow) {
+function fieldControls(workflow, inputImages) {
   if (!workflow)
     return [];
   const customKeys = new Set(workflow.config.field_mappings.filter((mapping) => mapping.mappedAs === "custom").map((mapping) => `${mapping.nodeId}:${mapping.fieldName}`));
@@ -45,7 +45,9 @@ function fieldControls(workflow) {
     if (!["string", "number", "boolean"].includes(typeof value))
       return [];
     const key = `${mapping.nodeId}:${mapping.fieldName}`;
-    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options: workflow.config.field_options?.[key] ?? [] }];
+    const inputImage = customKeys.has(key) && node?.class_type === "LoadImage" && mapping.fieldName === "image" && typeof value === "string";
+    const options = (inputImage ? inputImages : undefined) ?? workflow.config.field_options?.[key] ?? [];
+    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options, inputImage }];
   });
 }
 function normalizeRecipe(raw) {
@@ -89,7 +91,7 @@ function buildInput(step, kind, catalog, context) {
   if (acceptsSource && step.source !== "none" && !sourceImageId)
     throw new Error("Choose a source image or generate an image first.");
   const patch = { custom: {}, node_fields: {} };
-  for (const field of fieldControls(workflow)) {
+  for (const field of fieldControls(workflow, connection.inputImages)) {
     if (field.semantic.startsWith("lora_") && !step.bypassLoras)
       continue;
     if (field.semantic === "init_image" && sourceImageId)
@@ -97,6 +99,8 @@ function buildInput(step, kind, catalog, context) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
     if (typeof value !== typeof field.value || typeof value === "number" && !Number.isFinite(value))
       throw new Error(`Invalid value for ${field.label}.`);
+    if (field.inputImage && connection.inputImages !== undefined && !field.options.length)
+      throw new Error("ComfyUI has no input images. Add an image and refresh the list.");
     if (field.options.length && !field.options.includes(String(value)))
       throw new Error(`Choose an available value for ${field.label}.`);
     if (field.semantic === "custom")
@@ -149,6 +153,7 @@ var activeIds = new Map;
 var insertions = new Map;
 var STATE_PATH = "selection.json";
 var LAST_PATH = "last-job.json";
+var inputImagesPath = (connectionId) => `comfy-input-images-${encodeURIComponent(connectionId)}.json`;
 var supported = () => typeof spindle.imageGen.getPromptPresets === "function" && typeof spindle.imageGen.cancelNative === "function";
 function send(userId, payload) {
   spindle.sendToFrontend(payload, userId);
@@ -175,7 +180,47 @@ async function catalog(userId) {
     spindle.imageGen.getPromptPresets(userId),
     spindle.imageGen.listConnections(userId)
   ]);
-  return { ...presets, connections: connections.filter((c) => c.provider === "comfyui") };
+  const comfyConnections = connections.filter((connection) => connection.provider === "comfyui");
+  return { ...presets, connections: await Promise.all(comfyConnections.map(async ({ id, name, provider, metadata, api_url }) => {
+    const connection = { id, name, provider, metadata };
+    if (!spindle.permissions.has("cors_proxy"))
+      return connection;
+    const cached = await spindle.userStorage.getJson(inputImagesPath(id), { userId, fallback: null });
+    return cached && cached.apiUrl === api_url ? { ...connection, inputImages: cached.files } : connection;
+  })) };
+}
+async function refreshInputImages(userId, connectionId, workflowId) {
+  if (!spindle.permissions.has("image_gen"))
+    throw new Error("Grant QuickGen the Image Generation permission in Spindle.");
+  if (!spindle.permissions.has("cors_proxy"))
+    throw new Error("A Lumiverse admin must grant QuickGen the CORS Proxy permission to refresh ComfyUI images.");
+  if (typeof connectionId !== "string" || typeof workflowId !== "string")
+    throw new Error("Choose a ComfyUI connection and workflow.");
+  const connection = await spindle.imageGen.getConnection(connectionId, userId);
+  if (connection?.provider !== "comfyui")
+    throw new Error("Choose an available ComfyUI connection.");
+  const workflow = workflows(connection).find((entry) => entry.id === workflowId);
+  if (!fieldControls(workflow).some((field) => field.inputImage))
+    throw new Error("This workflow has no Load Image input exposed as a custom field.");
+  const baseUrl = (connection.api_url || "http://localhost:8188").replace(/\/+$/, "");
+  const response = await spindle.cors(`${baseUrl}/object_info/LoadImage`, { headers: { "Cache-Control": "no-cache" } }).catch(() => {
+    throw new Error("Could not reach ComfyUI to refresh its input images.");
+  });
+  if (response.status < 200 || response.status >= 300)
+    throw new Error(`ComfyUI returned HTTP ${response.status} while refreshing input images.`);
+  let info;
+  try {
+    info = JSON.parse(response.body);
+  } catch {
+    throw new Error("ComfyUI returned an invalid Load Image response.");
+  }
+  const schema = info?.LoadImage?.input?.required?.image;
+  const options = Array.isArray(schema) && (schema[0] === "COMBO" ? schema[1]?.options : schema[0]);
+  if (!Array.isArray(options) || !options.every((file) => typeof file === "string"))
+    throw new Error("ComfyUI did not return a Load Image file list.");
+  const files = [...new Set(options)];
+  await spindle.userStorage.setJson(inputImagesPath(connection.id), { apiUrl: connection.api_url, files }, { userId });
+  return files;
 }
 async function assets(userId) {
   if (!spindle.permissions.has("images"))
@@ -351,6 +396,9 @@ spindle.onFrontendMessage(async (payload, userId) => {
       }
       case "qg_source_image":
         result = await sourceImage(message.imageId, userId);
+        break;
+      case "qg_refresh_input_images":
+        result = await refreshInputImages(userId, message.connectionId, message.workflowId);
         break;
       case "qg_save":
         result = await withSettings(userId, async () => {

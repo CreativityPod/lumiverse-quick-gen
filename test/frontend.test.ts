@@ -92,7 +92,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
   const catalog: Catalog = {
     activeId: 'main', activeConnectionId: 'comfy', presets: [{ id: 'main', name: 'Main preset', mode: 'custom' }],
     connections: [{ id: 'comfy', name: 'Local ComfyUI', provider: 'comfyui', metadata: { comfyui_workflows: [{ id: 'wf', name: 'Saved workflow', config: {
-      workflow_api_json: { '1': { class_type: 'Video', inputs: { frames: 81, quality: 'fast' } }, '2': { class_type: 'LoadImage', _meta: { title: dropdown ? 'LoadImage' : 'Load Image (Path)' }, inputs: { image: 'old.png' } } },
+      workflow_api_json: { '1': { class_type: 'Video', inputs: { frames: 81, quality: 'fast' } }, '2': { class_type: dropdown ? 'LoadImage' : 'LoadImagePath', inputs: { image: 'old.png' } } },
       field_mappings: [{ nodeId: '1', fieldName: 'frames', mappedAs: 'custom' }, { nodeId: '1', fieldName: 'quality', mappedAs: 'custom' }, ...(custom ? [{ nodeId: '2', fieldName: 'image', mappedAs: 'custom' }] : []), ...(initial ? [{ nodeId: '2', fieldName: 'image', mappedAs: 'init_image' }] : [])], field_options: { '1:quality': ['fast', 'high'], '2:image': dropdown ? ['old.png', 'new.png'] : [] },
     } }] } }],
   }
@@ -108,6 +108,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
       queueMicrotask(() => {
         const result = request.type === 'qg_bootstrap' ? { supported: true, catalog, assets: [], settings, job: null }
           : request.type === 'qg_save' ? request.selection
+          : request.type === 'qg_refresh_input_images' ? ['new.png', 'added.png']
           : { id: 'job', chatId: 'chat', phase: 'image', status: 'running', recipeName: 'ComfyUI', mode: 'video', startedAt: Date.now() }
         onMessage({ requestId: request.requestId, ok: true, result })
       })
@@ -117,7 +118,10 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
   await Bun.sleep(1)
   expect(root.textContent).toContain(`Workflow fields · ${custom ? 3 : 2}`)
   expect(root.querySelectorAll('.qg-step')).toHaveLength(1)
-  expect([...root.querySelectorAll('button')].map((button) => button.textContent)).toEqual(initial ? ['Refresh', 'Image Browser', 'Generate video'] : ['Refresh', 'Generate video'])
+  const buttons = [...root.querySelectorAll('button')]
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['Refresh ComfyUI images'] : []), 'Generate video',
+  ])
   const imageLabels = [...root.querySelectorAll('label')].filter((label) => label.textContent?.startsWith('image ·'))
   expect(imageLabels).toHaveLength(custom ? 1 : 0)
   if (custom) {
@@ -126,6 +130,14 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
     if (dropdown) expect([...(loadImage as HTMLSelectElement).options].map((option) => option.value)).toEqual(['old.png', 'new.png'])
     loadImage.value = dropdown ? 'new.png' : '/new/image.png'
     loadImage.dispatchEvent(new dom.window.Event('change'))
+  }
+  if (dropdown && custom) {
+    buttons.find((button) => button.textContent === 'Refresh ComfyUI images')!.click()
+    await Bun.sleep(1)
+    const refreshed = [...root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('image ·'))!.querySelector('select')!
+    expect([...refreshed.options].map((option) => option.value)).toEqual(['new.png', 'added.png'])
+    expect(refreshed.value).toBe('new.png')
+    expect(requests.find((request) => request.type === 'qg_refresh_input_images')).toMatchObject({ connectionId: 'comfy', workflowId: 'wf' })
   }
   const sourceLabel = [...root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('Source image override'))
   expect(!!sourceLabel).toBe(initial)

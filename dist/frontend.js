@@ -1,4 +1,4 @@
-// QuickGen 0.1.7 — generated from src/.
+// QuickGen 0.1.8 — generated from src/.
 
 // src/model.ts
 function workflows(connection) {
@@ -14,7 +14,7 @@ function supportsSourceImage(workflow) {
     return mapping.mappedAs === "init_image" && !!node?.inputs && Object.hasOwn(node.inputs, mapping.fieldName);
   }) ?? false;
 }
-function fieldControls(workflow) {
+function fieldControls(workflow, inputImages) {
   if (!workflow)
     return [];
   const customKeys = new Set(workflow.config.field_mappings.filter((mapping) => mapping.mappedAs === "custom").map((mapping) => `${mapping.nodeId}:${mapping.fieldName}`));
@@ -33,7 +33,9 @@ function fieldControls(workflow) {
     if (!["string", "number", "boolean"].includes(typeof value))
       return [];
     const key = `${mapping.nodeId}:${mapping.fieldName}`;
-    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options: workflow.config.field_options?.[key] ?? [] }];
+    const inputImage = customKeys.has(key) && node?.class_type === "LoadImage" && mapping.fieldName === "image" && typeof value === "string";
+    const options = (inputImage ? inputImages : undefined) ?? workflow.config.field_options?.[key] ?? [];
+    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options, inputImage }];
   });
 }
 
@@ -87,6 +89,7 @@ function setup(ctx) {
   let error = "";
   let disposed = false;
   let starting = false;
+  let refreshingInputImages = false;
   let browserAvailable = false;
   let validatingSource = false;
   let browserButton;
@@ -96,13 +99,13 @@ function setup(ctx) {
   const unavailableMedia = new Set;
   let saveTimer;
   const pending = new Map;
-  function request(type, payload = {}) {
+  function request(type, payload = {}, timeout = 30000) {
     const requestId = uid();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(requestId);
         reject(new Error("QuickGen did not respond. Check that its backend is enabled."));
-      }, 30000);
+      }, timeout);
       pending.set(requestId, { resolve: (value) => resolve(value), reject, timer });
       ctx.sendToBackend({ type, requestId, ...payload });
     });
@@ -155,6 +158,7 @@ function setup(ctx) {
     for (const item of items) {
       const option = el("option", item.label);
       option.value = item.value;
+      option.disabled = item.disabled ?? false;
       node.append(option);
     }
     if (value && !items.some((item) => item.value === value)) {
@@ -350,7 +354,7 @@ function setup(ctx) {
       if (step.source !== "none")
         panel.append(el("small", "The source image override replaces the workflow’s Load Image value."));
     }
-    const controls = fieldControls(workflow).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
+    const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
     const fields = el("details");
     fields.open = true;
     fields.append(el("summary", `Workflow fields · ${controls.length}`));
@@ -363,7 +367,13 @@ function setup(ctx) {
         changed();
       };
       let node;
-      if (field.options.length) {
+      if (field.inputImage && connection?.inputImages !== undefined) {
+        const items = field.options.map((name) => ({ value: name, label: name }));
+        const available = field.options.includes(String(value));
+        if (!available)
+          items.unshift({ value: "", label: items.length ? "Choose a ComfyUI input image" : "No ComfyUI input images", disabled: true });
+        node = select(items, available ? String(value) : "", update);
+      } else if (field.options.length) {
         node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === "number" ? Number(value) : typeof field.value === "boolean" ? value === "true" : value));
       } else if (typeof field.value === "boolean") {
         const input = el("input");
@@ -382,6 +392,23 @@ function setup(ctx) {
       if (field.semantic === "init_image" && step.source !== "none")
         (node.querySelector("select") ?? node).disabled = true;
       fields.append(control(field.label, node));
+    }
+    if (connection && workflow && controls.some((field) => field.inputImage)) {
+      const refreshImages = button(refreshingInputImages ? "Refreshing ComfyUI images…" : "Refresh ComfyUI images", async () => {
+        if (refreshingInputImages)
+          return;
+        refreshingInputImages = true;
+        error = "";
+        render();
+        try {
+          connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
+        } finally {
+          refreshingInputImages = false;
+          render();
+        }
+      });
+      refreshImages.disabled = refreshingInputImages;
+      fields.append(refreshImages);
     }
     panel.append(fields);
     const advanced = el("details");
@@ -425,7 +452,7 @@ function setup(ctx) {
     return panel;
   }
   async function generate() {
-    if (!draft || !state || validatingSource)
+    if (!draft || !state || validatingSource || refreshingInputImages)
       return;
     const chatId = ctx.getActiveChat().chatId;
     if (!chatId) {
@@ -486,7 +513,7 @@ function setup(ctx) {
     tab.setBadge(busy ? "…" : null);
     const actions = el("div", "", "qg-actions");
     const generateButton = button(`Generate ${draft?.kind ?? "video"}`, generate, "qg-primary");
-    generateButton.disabled = !chatId || busy || validatingSource || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length;
+    generateButton.disabled = !chatId || busy || validatingSource || refreshingInputImages || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length;
     actions.append(generateButton);
     if (!chatId) {
       const hint = el("small", "Open a chat to generate.");
@@ -611,10 +638,12 @@ function setup(ctx) {
         await refresh();
       }));
     const toolbar = el("div", "", "qg-toolbar");
-    toolbar.append(button("Refresh", async () => {
+    const refreshPanel = button("Refresh", async () => {
       await save();
       await refresh();
-    }));
+    });
+    refreshPanel.disabled = refreshingInputImages;
+    toolbar.append(refreshPanel);
     savedLabel = el("span", "Selection remembered", "qg-saved");
     toolbar.append(savedLabel);
     root.append(toolbar, renderStep());

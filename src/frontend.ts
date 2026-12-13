@@ -21,6 +21,7 @@ export function setup(ctx: SpindleFrontendContext) {
   let error = ''
   let disposed = false
   let starting = false
+  let refreshingInputImages = false
   let browserAvailable = false
   let validatingSource = false
   let browserButton: HTMLButtonElement | undefined
@@ -30,10 +31,10 @@ export function setup(ctx: SpindleFrontendContext) {
   const unavailableMedia = new Set<string>()
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-  function request<T>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
+  function request<T>(type: string, payload: Record<string, unknown> = {}, timeout = 30_000): Promise<T> {
     const requestId = uid()
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('QuickGen did not respond. Check that its backend is enabled.')) }, 30_000)
+      const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('QuickGen did not respond. Check that its backend is enabled.')) }, timeout)
       pending.set(requestId, { resolve: (value) => resolve(value as T), reject, timer })
       ctx.sendToBackend({ type, requestId, ...payload })
     })
@@ -71,9 +72,9 @@ export function setup(ctx: SpindleFrontendContext) {
     wrapper.append(el('span', label), node)
     return wrapper
   }
-  function select(items: Array<{ value: string; label: string }>, value: string, changed: (value: string) => void) {
+  function select(items: Array<{ value: string; label: string; disabled?: boolean }>, value: string, changed: (value: string) => void) {
     const node = el('select')
-    for (const item of items) { const option = el('option', item.label); option.value = item.value; node.append(option) }
+    for (const item of items) { const option = el('option', item.label); option.value = item.value; option.disabled = item.disabled ?? false; node.append(option) }
     if (value && !items.some((item) => item.value === value)) {
       const missing = el('option', `Unavailable selection (${value})`); missing.value = value; node.append(missing)
     }
@@ -197,7 +198,7 @@ export function setup(ctx: SpindleFrontendContext) {
       updateBrowserControl()
       if (step.source !== 'none') panel.append(el('small', 'The source image override replaces the workflow’s Load Image value.'))
     }
-    const controls = fieldControls(workflow).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
+    const controls = fieldControls(workflow, connection?.inputImages).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
     const fields = el('details')
     fields.open = true
     fields.append(el('summary', `Workflow fields · ${controls.length}`))
@@ -206,7 +207,12 @@ export function setup(ctx: SpindleFrontendContext) {
       const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
       const update = (value: Scalar) => { step.fields[field.key] = value; changed() }
       let node: HTMLElement
-      if (field.options.length) {
+      if (field.inputImage && connection?.inputImages !== undefined) {
+        const items: Array<{ value: string; label: string; disabled?: boolean }> = field.options.map((name) => ({ value: name, label: name }))
+        const available = field.options.includes(String(value))
+        if (!available) items.unshift({ value: '', label: items.length ? 'Choose a ComfyUI input image' : 'No ComfyUI input images', disabled: true })
+        node = select(items, available ? String(value) : '', update)
+      } else if (field.options.length) {
         node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === 'number' ? Number(value) : typeof field.value === 'boolean' ? value === 'true' : value))
       } else if (typeof field.value === 'boolean') {
         const input = el('input'); input.type = 'checkbox'; input.checked = Boolean(value); input.onchange = () => update(input.checked); node = input
@@ -216,6 +222,21 @@ export function setup(ctx: SpindleFrontendContext) {
       }
       if (field.semantic === 'init_image' && step.source !== 'none') (node.querySelector('select') ?? node as HTMLInputElement).disabled = true
       fields.append(control(field.label, node))
+    }
+    if (connection && workflow && controls.some((field) => field.inputImage)) {
+      const refreshImages = button(refreshingInputImages ? 'Refreshing ComfyUI images…' : 'Refresh ComfyUI images', async () => {
+        if (refreshingInputImages) return
+        refreshingInputImages = true
+        error = ''; render()
+        try {
+          connection.inputImages = await request<string[]>('qg_refresh_input_images', { connectionId: connection.id, workflowId: workflow.id }, 40_000)
+        } finally {
+          refreshingInputImages = false
+          render()
+        }
+      })
+      refreshImages.disabled = refreshingInputImages
+      fields.append(refreshImages)
     }
     panel.append(fields)
     const advanced = el('details')
@@ -234,7 +255,7 @@ export function setup(ctx: SpindleFrontendContext) {
     return panel
   }
   async function generate() {
-    if (!draft || !state || validatingSource) return
+    if (!draft || !state || validatingSource || refreshingInputImages) return
     const chatId = ctx.getActiveChat().chatId
     if (!chatId) { renderStatus(); return }
     starting = true; error = ''; renderStatus()
@@ -273,7 +294,7 @@ export function setup(ctx: SpindleFrontendContext) {
     tab.setBadge(busy ? '…' : null)
     const actions = el('div', '', 'qg-actions')
     const generateButton = button(`Generate ${draft?.kind ?? 'video'}`, generate, 'qg-primary')
-    generateButton.disabled = !chatId || busy || validatingSource || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length
+    generateButton.disabled = !chatId || busy || validatingSource || refreshingInputImages || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length
     actions.append(generateButton)
     if (!chatId) {
       const hint = el('small', 'Open a chat to generate.')
@@ -363,7 +384,9 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!state.supported) root.append(el('p', 'QuickGen requires Lumiverse v1.2.4 or newer with the QuickGen APIs. Use a build containing those changes and restart Lumiverse.'))
     else if (!state.catalog) root.append(button('Grant generation permissions', async () => { await ctx.permissions.request(['image_gen', 'images']); await refresh() }))
     const toolbar = el('div', '', 'qg-toolbar')
-    toolbar.append(button('Refresh', async () => { await save(); await refresh() }))
+    const refreshPanel = button('Refresh', async () => { await save(); await refresh() })
+    refreshPanel.disabled = refreshingInputImages
+    toolbar.append(refreshPanel)
     savedLabel = el('span', 'Selection remembered', 'qg-saved'); toolbar.append(savedLabel)
     root.append(toolbar, renderStep())
     statusRoot = el('div'); root.append(statusRoot); renderStatus()

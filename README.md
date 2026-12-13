@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.1.7
+**Current version:** 0.1.8
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -18,6 +18,7 @@ To update QuickGen, replace the installed extension files with the latest versio
 
 - **Image and video generation:** Run one saved ComfyUI workflow at a time with your chosen Main Preset.
 - **Workflow controls:** Adjust field values and optionally override the prompt. QuickGen remembers your last selections.
+- **ComfyUI input images:** In **Workflow fields**, click **Refresh ComfyUI images** to reload the filenames for `LoadImage` inputs exposed as custom fields. This requires the **CORS Proxy** permission from a Lumiverse admin and a ComfyUI endpoint that the host can reach without separate credentials. Refreshing keeps your saved workflow and field mappings intact.
 - **Source images:** Choose from up to 100 recent generated images from ImgGen and QuickGen, or select **Previous QuickGen image**, when the workflow supports an image source. Click **Refresh** to update the list.
 - **Image Browser integration:** Select **Image Browser** to browse generated images and uploads, search the full library, and choose one source image. Select **Use image** to confirm or **Cancel** to keep the current source. Image Browser v0.1.9 or later must be enabled with its **Images** permission; otherwise, the button is disabled.
 - **Find the current source:** Reopen **Image Browser** to reveal your selected source on its current page. Uploaded images open in Non-generated. With no specific source image, or if the selected image is unavailable, the picker starts on Generated page 1.
@@ -36,6 +37,7 @@ Generation is available only while a chat is open. If no chat is active, the Gen
 
 ## Version history
 
+- **0.1.8** — Added live refresh for ComfyUI input image dropdowns in QuickGen.
 - **0.1.7** — Limited the source dropdown to 100 recent generated images. Added an optional Image Browser picker with full-library search, single-image selection, and cancellation.
 - **0.1.6** — Disabled generation without an active chat and added an explanation that updates as chats open or close. Hid previous prompts during generation and prompts for unavailable results. Simplified the README.
 - **0.1.5** — Replaced broken previews with messages for unavailable media. Limited posting actions to unposted image previews and replaced selected actions with posting and completion statuses.
