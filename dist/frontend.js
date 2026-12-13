@@ -1,4 +1,4 @@
-// QuickGen 0.1.7 — generated from src/.
+// QuickGen 0.1.9 — generated from src/.
 
 // src/model.ts
 function workflows(connection) {
@@ -14,7 +14,7 @@ function supportsSourceImage(workflow) {
     return mapping.mappedAs === "init_image" && !!node?.inputs && Object.hasOwn(node.inputs, mapping.fieldName);
   }) ?? false;
 }
-function fieldControls(workflow) {
+function fieldControls(workflow, inputImages) {
   if (!workflow)
     return [];
   const customKeys = new Set(workflow.config.field_mappings.filter((mapping) => mapping.mappedAs === "custom").map((mapping) => `${mapping.nodeId}:${mapping.fieldName}`));
@@ -33,8 +33,21 @@ function fieldControls(workflow) {
     if (!["string", "number", "boolean"].includes(typeof value))
       return [];
     const key = `${mapping.nodeId}:${mapping.fieldName}`;
-    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options: workflow.config.field_options?.[key] ?? [] }];
+    const imageField = customKeys.has(key) && mapping.fieldName === "image" && typeof value === "string";
+    const inputImage = imageField && node?.class_type === "LoadImage";
+    const options = (inputImage ? inputImages : undefined) ?? workflow.config.field_options?.[key] ?? [];
+    const imageChoice = imageField && (inputImage || options.length > 0);
+    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll("_", " ")} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value, options, inputImage, imageChoice }];
   });
+}
+function inputImageValues(workflow, fields) {
+  const files = {};
+  for (const field of fieldControls(workflow)) {
+    const value = fields[field.key];
+    if (field.imageChoice && typeof value === "string")
+      files[field.key] = value;
+  }
+  return files;
 }
 
 // src/styles.ts
@@ -45,6 +58,9 @@ var styles = `
 .qg button,.qg input,.qg select,.qg textarea {font:inherit; color:inherit; background:var(--lumiverse-bg,rgba(0,0,0,.2)); border:1px solid var(--qg-border); border-radius:8px; padding:10px 12px; font-size:calc(13px * var(--lumiverse-font-scale,1)); min-height:36px}
 .qg input:not([type=checkbox]),.qg select,.qg textarea {width:100%; min-width:0} .qg textarea {min-height:72px; resize:vertical; line-height:1.5} .qg input[type=checkbox] {accent-color:var(--lumiverse-primary,#a78bfa); min-height:0}
 .qg button {cursor:pointer; font-weight:500; padding:8px 14px; background:transparent; color:var(--qg-muted); white-space:nowrap} .qg button:hover {background:var(--lumiverse-fill-subtle); color:var(--lumiverse-text)} .qg button:disabled {opacity:.5; cursor:default}
+.qg button.qg-outline {border-color:var(--lumiverse-primary-muted,#a78bfa)}
+.qg button.qg-outline:enabled:hover {border-color:var(--lumiverse-primary,#a78bfa)}
+.qg button.qg-outline:focus-visible {outline:2px solid var(--lumiverse-primary,#a78bfa); outline-offset:2px}
 .qg button.qg-primary {background:var(--lumiverse-primary,#237d8e); color:var(--lumiverse-primary-contrast,#fff); border-color:var(--lumiverse-primary,#237d8e)} .qg button.qg-primary:hover {background:var(--lumiverse-primary-hover,var(--lumiverse-primary,#237d8e))} .qg button.qg-danger {color:var(--lumiverse-danger,#f6a6a6)}
 .qg-step {border:1px solid var(--qg-border); border-radius:10px; padding:14px; background:var(--lumiverse-fill-subtle,rgba(255,255,255,.025))}
 .qg-browser-control {display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:-6px 0 16px} .qg-browser-control small {flex:1 1 180px}
@@ -72,6 +88,7 @@ var styles = `
 var pickerEvents = { probe: "image_browser:picker:probe", availability: "image_browser:picker:availability", request: "image_browser:picker:request", result: "image_browser:picker:result", cancel: "image_browser:picker:cancel" };
 var clone = (value) => JSON.parse(JSON.stringify(value));
 var uid = () => `qg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+var sameWorkflow = (a, b) => a.connectionId === b.connectionId && a.workflowId === b.workflowId;
 function setup(ctx) {
   const tab = ctx.ui.registerDrawerTab({ id: "quickgen", title: "QuickGen", shortName: "QuickGen", description: "Run a saved ComfyUI workflow", keywords: ["image", "video", "comfyui", "workflow", "preset"], iconSvg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m13 2-9 12h7l-1 8 10-13h-7l1-7Z"/></svg>' });
   const action = ctx.ui.registerInputBarAction({ id: "quickgen", label: "QuickGen", subtitle: "Run a saved workflow" });
@@ -87,8 +104,9 @@ function setup(ctx) {
   let error = "";
   let disposed = false;
   let starting = false;
+  let refreshingInputImages = false;
   let browserAvailable = false;
-  let validatingSource = false;
+  let validatingSource;
   let browserButton;
   let browserHint;
   let picker;
@@ -96,13 +114,13 @@ function setup(ctx) {
   const unavailableMedia = new Set;
   let saveTimer;
   const pending = new Map;
-  function request(type, payload = {}) {
+  function request(type, payload = {}, timeout = 30000) {
     const requestId = uid();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(requestId);
         reject(new Error("QuickGen did not respond. Check that its backend is enabled."));
-      }, 30000);
+      }, timeout);
       pending.set(requestId, { resolve: (value) => resolve(value), reject, timer });
       ctx.sendToBackend({ type, requestId, ...payload });
     });
@@ -155,6 +173,7 @@ function setup(ctx) {
     for (const item of items) {
       const option = el("option", item.label);
       option.value = item.value;
+      option.disabled = item.disabled ?? false;
       node.append(option);
     }
     if (value && !items.some((item) => item.value === value)) {
@@ -185,17 +204,21 @@ function setup(ctx) {
     if (savedLabel)
       savedLabel.textContent = "Saved";
   }
-  function changed() {
+  function changed(saveImmediately = false) {
     if (savedLabel)
       savedLabel.textContent = "Saving…";
     clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
+    const persist = () => {
       save().catch(showError);
-    }, 600);
+    };
+    if (saveImmediately)
+      persist();
+    else
+      saveTimer = setTimeout(persist, 600);
   }
   function updateBrowserControl() {
     if (browserButton) {
-      browserButton.disabled = !browserAvailable || !!picker || validatingSource;
+      browserButton.disabled = !browserAvailable || !!picker || !!validatingSource;
       browserButton.title = browserAvailable ? "Choose one source image" : "Image Browser extension required";
     }
     if (browserHint)
@@ -215,10 +238,60 @@ function setup(ctx) {
     }
     updateBrowserControl();
   }
+  function workflowFor(step) {
+    const connection = state?.catalog?.connections.find((entry) => entry.id === step.connectionId);
+    return workflows(connection).find((entry) => entry.id === step.workflowId);
+  }
+  function restoreWorkflowImages(selection, step) {
+    const history = selection.workflowImages ?? [];
+    const remembered = history.find((entry) => sameWorkflow(entry, step));
+    if (!remembered)
+      return;
+    selection.workflowImages = history.filter((entry) => entry !== remembered);
+    const workflow = workflowFor(step);
+    step.source = supportsSourceImage(workflow) ? remembered.source : "none";
+    step.fields = inputImageValues(workflow, remembered.fields);
+  }
+  function loadSelectedSource(step) {
+    const source = step.source;
+    if (!state || source === "none" || source === "last" || state.assets.some((asset) => asset.id === source))
+      return;
+    request("qg_source_image", { imageId: source }).then((asset) => {
+      if (disposed || !state || draft?.step !== step || step.source !== source)
+        return;
+      state.selectedSource = asset;
+      const selectedOption = root.querySelector("#qg-source-image select")?.selectedOptions[0];
+      if (selectedOption?.value === asset.id)
+        selectedOption.textContent = `Selected image: ${asset.original_filename || asset.id}`;
+    }).catch(() => {});
+  }
+  function changeWorkflow(connectionId, workflowId) {
+    if (!draft || !state)
+      return;
+    const step = draft.step;
+    const next = { ...step, connectionId, workflowId, source: "none", fields: {}, outputNodeId: "" };
+    defaultSelection(next);
+    if (sameWorkflow(step, next)) {
+      render();
+      return;
+    }
+    draft.workflowImages = (draft.workflowImages ?? []).filter((entry) => !sameWorkflow(entry, step));
+    const fields = inputImageValues(workflowFor(step), step.fields);
+    if (step.connectionId && step.workflowId && (step.source !== "none" || Object.keys(fields).length)) {
+      draft.workflowImages.push({ connectionId: step.connectionId, workflowId: step.workflowId, source: step.source, fields });
+    }
+    restoreWorkflowImages(draft, next);
+    cancelPicker();
+    state.selectedSource = null;
+    draft.step = next;
+    render();
+    changed(true);
+    loadSelectedSource(next);
+  }
   function openImageBrowser() {
     if (!browserAvailable || picker || validatingSource || !draft)
       return;
-    picker = { requestId: uid(), step: draft.step, kind: draft.kind, connectionId: draft.step.connectionId, workflowId: draft.step.workflowId, source: draft.step.source, chatId: ctx.getActiveChat().chatId };
+    picker = { requestId: uid(), connectionId: draft.step.connectionId, workflowId: draft.step.workflowId, source: draft.step.source, chatId: ctx.getActiveChat().chatId };
     picker.timer = setTimeout(() => {
       cancelPicker();
       browserAvailable = false;
@@ -265,18 +338,32 @@ function setup(ctx) {
     }
     if (message.status !== "selected")
       return;
-    validatingSource = true;
+    validatingSource = selected;
     updateBrowserControl();
     renderStatus();
     request("qg_source_image", { imageId: message.imageId }).then((asset) => {
-      if (disposed || !draft || !state || draft.step !== selected.step || draft.kind !== selected.kind || draft.step.connectionId !== selected.connectionId || draft.step.workflowId !== selected.workflowId || draft.step.source !== selected.source || ctx.getActiveChat().chatId !== selected.chatId)
+      if (disposed || !draft || !state || validatingSource !== selected || ctx.getActiveChat().chatId !== selected.chatId || !supportsSourceImage(workflowFor(selected)))
         return;
-      state.selectedSource = asset;
-      draft.step.source = asset.id;
-      changed();
-      render();
-    }).catch(showError).finally(() => {
-      validatingSource = false;
+      if (sameWorkflow(draft.step, selected)) {
+        state.selectedSource = asset;
+        draft.step.source = asset.id;
+        render();
+      } else {
+        const history = draft.workflowImages ??= [];
+        const previous = history.find((entry) => sameWorkflow(entry, selected));
+        if (previous)
+          previous.source = asset.id;
+        else
+          history.push({ connectionId: selected.connectionId, workflowId: selected.workflowId, source: asset.id, fields: {} });
+      }
+      changed(true);
+    }).catch((reason) => {
+      if (!disposed && validatingSource === selected)
+        showError(reason);
+    }).finally(() => {
+      if (validatingSource !== selected)
+        return;
+      validatingSource = undefined;
       if (!disposed) {
         updateBrowserControl();
         renderStatus();
@@ -285,7 +372,6 @@ function setup(ctx) {
   });
   function renderStep() {
     const { kind, step } = draft;
-    defaultSelection(step);
     const connection = state.catalog?.connections.find((c) => c.id === step.connectionId);
     const list = workflows(connection);
     const workflow = list.find((w) => w.id === step.workflowId);
@@ -294,22 +380,8 @@ function setup(ctx) {
       step.source = "none";
     const panel = el("section", "", "qg-step");
     const connections = state.catalog?.connections ?? [];
-    panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => {
-      step.connectionId = value;
-      step.workflowId = "";
-      step.fields = {};
-      step.outputNodeId = "";
-      defaultSelection(step);
-      changed();
-      render();
-    })));
-    panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => {
-      step.workflowId = value;
-      step.fields = {};
-      step.outputNodeId = "";
-      changed();
-      render();
-    })));
+    panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
+    panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
     panel.append(control("Main Preset", select([{ value: "", label: "Use active Main Preset" }, ...(state.catalog?.presets ?? []).map((p) => ({ value: p.id, label: p.name }))], step.presetId, (value) => {
       step.presetId = value;
       changed();
@@ -334,13 +406,19 @@ function setup(ctx) {
       const sourceItems = [{ value: "none", label: "Use workflow image fields / no override" }, { value: "last", label: "Previous QuickGen image" }, ...state.assets.map((asset) => ({ value: asset.id, label: asset.original_filename || asset.id }))];
       if (state.selectedSource?.id === step.source && !state.assets.some((asset) => asset.id === step.source))
         sourceItems.push({ value: step.source, label: `Selected image: ${state.selectedSource.original_filename || step.source}` });
-      panel.append(control("Source image override", select(sourceItems, step.source, (value) => {
+      const sourceControl = select(sourceItems, step.source, (value) => {
+        if (picker && sameWorkflow(step, picker))
+          cancelPicker();
+        if (validatingSource && sameWorkflow(step, validatingSource))
+          validatingSource = undefined;
         step.source = value;
-        changed();
         render();
-      })));
+        changed(true);
+      });
+      sourceControl.id = "qg-source-image";
+      panel.append(control("Source image override", sourceControl));
       const browserControl = el("div", "", "qg-browser-control");
-      browserButton = button("Image Browser", openImageBrowser);
+      browserButton = button("Image Browser", openImageBrowser, "qg-outline");
       browserHint = el("small");
       browserHint.id = "qg-image-browser-hint";
       browserButton.setAttribute("aria-describedby", browserHint.id);
@@ -350,7 +428,7 @@ function setup(ctx) {
       if (step.source !== "none")
         panel.append(el("small", "The source image override replaces the workflow’s Load Image value."));
     }
-    const controls = fieldControls(workflow).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
+    const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
     const fields = el("details");
     fields.open = true;
     fields.append(el("summary", `Workflow fields · ${controls.length}`));
@@ -360,10 +438,16 @@ function setup(ctx) {
       const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
       const update = (value) => {
         step.fields[field.key] = value;
-        changed();
+        changed(field.imageChoice);
       };
       let node;
-      if (field.options.length) {
+      if (field.inputImage && connection?.inputImages !== undefined) {
+        const items = field.options.map((name) => ({ value: name, label: name }));
+        const available = field.options.includes(String(value));
+        if (!available)
+          items.unshift({ value: "", label: items.length ? "Choose a ComfyUI input image" : "No ComfyUI input images", disabled: true });
+        node = select(items, available ? String(value) : "", update);
+      } else if (field.options.length) {
         node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === "number" ? Number(value) : typeof field.value === "boolean" ? value === "true" : value));
       } else if (typeof field.value === "boolean") {
         const input = el("input");
@@ -382,6 +466,23 @@ function setup(ctx) {
       if (field.semantic === "init_image" && step.source !== "none")
         (node.querySelector("select") ?? node).disabled = true;
       fields.append(control(field.label, node));
+    }
+    if (connection && workflow && controls.some((field) => field.inputImage)) {
+      const refreshImages = button(refreshingInputImages ? "Refreshing ComfyUI images…" : "Refresh ComfyUI images", async () => {
+        if (refreshingInputImages)
+          return;
+        refreshingInputImages = true;
+        error = "";
+        render();
+        try {
+          connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
+        } finally {
+          refreshingInputImages = false;
+          render();
+        }
+      }, "qg-outline");
+      refreshImages.disabled = refreshingInputImages;
+      fields.append(refreshImages);
     }
     panel.append(fields);
     const advanced = el("details");
@@ -425,7 +526,7 @@ function setup(ctx) {
     return panel;
   }
   async function generate() {
-    if (!draft || !state || validatingSource)
+    if (!draft || !state || validatingSource || refreshingInputImages)
       return;
     const chatId = ctx.getActiveChat().chatId;
     if (!chatId) {
@@ -486,7 +587,7 @@ function setup(ctx) {
     tab.setBadge(busy ? "…" : null);
     const actions = el("div", "", "qg-actions");
     const generateButton = button(`Generate ${draft?.kind ?? "video"}`, generate, "qg-primary");
-    generateButton.disabled = !chatId || busy || validatingSource || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length;
+    generateButton.disabled = !chatId || busy || !!validatingSource || refreshingInputImages || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length;
     actions.append(generateButton);
     if (!chatId) {
       const hint = el("small", "Open a chat to generate.");
@@ -611,10 +712,12 @@ function setup(ctx) {
         await refresh();
       }));
     const toolbar = el("div", "", "qg-toolbar");
-    toolbar.append(button("Refresh", async () => {
+    const refreshPanel = button("Refresh", async () => {
       await save();
-      await refresh();
-    }));
+      await refresh(true);
+    });
+    refreshPanel.disabled = refreshingInputImages;
+    toolbar.append(refreshPanel);
     savedLabel = el("span", "Selection remembered", "qg-saved");
     toolbar.append(savedLabel);
     root.append(toolbar, renderStep());
@@ -623,18 +726,26 @@ function setup(ctx) {
     renderStatus();
     root.append(el("footer", "Your last selection is remembered in QuickGen. “Use active” is captured when a run starts. ImgGen’s active selections stay unchanged."));
   }
-  async function refresh() {
+  async function refresh(pruneMissingWorkflows = false) {
     cancelPicker();
     browserAvailable = false;
     ctx.events.emit?.(pickerEvents.probe, { version: 1, requester: "quick_gen" });
     error = "";
-    const next = await request("qg_bootstrap");
+    const next = await request("qg_bootstrap", { pruneMissingWorkflows });
     if (disposed)
       return;
     state = next;
     unavailableMedia.clear();
     draft = clone(state.settings);
+    const step = draft.step;
+    const { connectionId, workflowId } = step;
+    defaultSelection(step);
+    const selectedDefault = connectionId !== step.connectionId || workflowId !== step.workflowId;
+    if (selectedDefault)
+      restoreWorkflowImages(draft, step);
     render();
+    if (selectedDefault && state.selectedSource?.id !== step.source)
+      loadSelectedSource(step);
   }
   const offChat = ctx.events.on("CHAT_SWITCHED", () => {
     cancelPicker();

@@ -1,10 +1,13 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
-import { fieldControls, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type MediaKind, type OutputTarget, type Scalar, type Settings, type Step } from './model'
+import { fieldControls, inputImageValues, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type MediaKind, type OutputTarget, type Scalar, type Settings, type Step } from './model'
 import { styles } from './styles'
 interface Bootstrap { supported: boolean; settings: Settings; catalog: Catalog | null; assets: Asset[]; selectedSource?: Asset | null; job: Job | null }
+type WorkflowKey = Pick<Step, 'connectionId' | 'workflowId'>
+interface ImagePicker extends WorkflowKey { requestId: string; source: string; chatId: string | null; timer?: ReturnType<typeof setTimeout> }
 const pickerEvents = { probe: 'image_browser:picker:probe', availability: 'image_browser:picker:availability', request: 'image_browser:picker:request', result: 'image_browser:picker:result', cancel: 'image_browser:picker:cancel' }
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
 const uid = () => `qg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+const sameWorkflow = (a: WorkflowKey, b: WorkflowKey) => a.connectionId === b.connectionId && a.workflowId === b.workflowId
 
 export function setup(ctx: SpindleFrontendContext) {
   const tab = ctx.ui.registerDrawerTab({ id: 'quickgen', title: 'QuickGen', shortName: 'QuickGen', description: 'Run a saved ComfyUI workflow', keywords: ['image', 'video', 'comfyui', 'workflow', 'preset'], iconSvg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m13 2-9 12h7l-1 8 10-13h-7l1-7Z"/></svg>' })
@@ -21,19 +24,20 @@ export function setup(ctx: SpindleFrontendContext) {
   let error = ''
   let disposed = false
   let starting = false
+  let refreshingInputImages = false
   let browserAvailable = false
-  let validatingSource = false
+  let validatingSource: ImagePicker | undefined
   let browserButton: HTMLButtonElement | undefined
   let browserHint: HTMLElement | undefined
-  let picker: { requestId: string; step: Step; kind: MediaKind; connectionId: string; workflowId: string; source: string; chatId: string | null; timer?: ReturnType<typeof setTimeout> } | undefined
+  let picker: ImagePicker | undefined
   const inserting = new Set<string>()
   const unavailableMedia = new Set<string>()
   let saveTimer: ReturnType<typeof setTimeout> | undefined
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: ReturnType<typeof setTimeout> }>()
-  function request<T>(type: string, payload: Record<string, unknown> = {}): Promise<T> {
+  function request<T>(type: string, payload: Record<string, unknown> = {}, timeout = 30_000): Promise<T> {
     const requestId = uid()
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('QuickGen did not respond. Check that its backend is enabled.')) }, 30_000)
+      const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('QuickGen did not respond. Check that its backend is enabled.')) }, timeout)
       pending.set(requestId, { resolve: (value) => resolve(value as T), reject, timer })
       ctx.sendToBackend({ type, requestId, ...payload })
     })
@@ -71,9 +75,9 @@ export function setup(ctx: SpindleFrontendContext) {
     wrapper.append(el('span', label), node)
     return wrapper
   }
-  function select(items: Array<{ value: string; label: string }>, value: string, changed: (value: string) => void) {
+  function select(items: Array<{ value: string; label: string; disabled?: boolean }>, value: string, changed: (value: string) => void) {
     const node = el('select')
-    for (const item of items) { const option = el('option', item.label); option.value = item.value; node.append(option) }
+    for (const item of items) { const option = el('option', item.label); option.value = item.value; option.disabled = item.disabled ?? false; node.append(option) }
     if (value && !items.some((item) => item.value === value)) {
       const missing = el('option', `Unavailable selection (${value})`); missing.value = value; node.append(missing)
     }
@@ -95,14 +99,16 @@ export function setup(ctx: SpindleFrontendContext) {
     state.settings = await request<Settings>('qg_save', { selection: clone(draft) })
     if (savedLabel) savedLabel.textContent = 'Saved'
   }
-  function changed() {
+  function changed(saveImmediately = false) {
     if (savedLabel) savedLabel.textContent = 'Saving…'
     clearTimeout(saveTimer)
-    saveTimer = setTimeout(() => { void save().catch(showError) }, 600)
+    const persist = () => { void save().catch(showError) }
+    if (saveImmediately) persist()
+    else saveTimer = setTimeout(persist, 600)
   }
   function updateBrowserControl() {
     if (browserButton) {
-      browserButton.disabled = !browserAvailable || !!picker || validatingSource
+      browserButton.disabled = !browserAvailable || !!picker || !!validatingSource
       browserButton.title = browserAvailable ? 'Choose one source image' : 'Image Browser extension required'
     }
     if (browserHint) browserHint.textContent = !browserAvailable
@@ -117,9 +123,56 @@ export function setup(ctx: SpindleFrontendContext) {
     catch (reason) { if (!disposed) throw reason } // The host can invalidate the frontend before teardown.
     updateBrowserControl()
   }
+  function workflowFor(step: WorkflowKey) {
+    const connection = state?.catalog?.connections.find((entry) => entry.id === step.connectionId)
+    return workflows(connection).find((entry) => entry.id === step.workflowId)
+  }
+  function restoreWorkflowImages(selection: Settings, step: Step) {
+    const history = selection.workflowImages ?? []
+    const remembered = history.find((entry) => sameWorkflow(entry, step))
+    if (!remembered) return
+    selection.workflowImages = history.filter((entry) => entry !== remembered)
+    const workflow = workflowFor(step)
+    step.source = supportsSourceImage(workflow) ? remembered.source : 'none'
+    step.fields = inputImageValues(workflow, remembered.fields)
+  }
+  function loadSelectedSource(step: Step) {
+    const source = step.source
+    if (!state || source === 'none' || source === 'last' || state.assets.some((asset) => asset.id === source)) return
+    void request<Asset>('qg_source_image', { imageId: source }).then((asset) => {
+      if (disposed || !state || draft?.step !== step || step.source !== source) return
+      state.selectedSource = asset
+      const selectedOption = root.querySelector<HTMLSelectElement>('#qg-source-image select')?.selectedOptions[0]
+      if (selectedOption?.value === asset.id) selectedOption.textContent = `Selected image: ${asset.original_filename || asset.id}`
+    }).catch(() => { /* An unavailable source can still be cleared in the dropdown. */ })
+  }
+  function changeWorkflow(connectionId: string, workflowId: string) {
+    if (!draft || !state) return
+    const step = draft.step
+    const next: Step = { ...step, connectionId, workflowId, source: 'none', fields: {}, outputNodeId: '' }
+    defaultSelection(next)
+    if (sameWorkflow(step, next)) {
+      render()
+      return
+    }
+
+    // The active workflow's values already live in draft.step.
+    draft.workflowImages = (draft.workflowImages ?? []).filter((entry) => !sameWorkflow(entry, step))
+    const fields = inputImageValues(workflowFor(step), step.fields)
+    if (step.connectionId && step.workflowId && (step.source !== 'none' || Object.keys(fields).length)) {
+      draft.workflowImages.push({ connectionId: step.connectionId, workflowId: step.workflowId, source: step.source, fields })
+    }
+    restoreWorkflowImages(draft, next)
+
+    cancelPicker()
+    state.selectedSource = null
+    draft.step = next
+    render(); changed(true)
+    loadSelectedSource(next)
+  }
   function openImageBrowser() {
     if (!browserAvailable || picker || validatingSource || !draft) return
-    picker = { requestId: uid(), step: draft.step, kind: draft.kind, connectionId: draft.step.connectionId, workflowId: draft.step.workflowId, source: draft.step.source, chatId: ctx.getActiveChat().chatId }
+    picker = { requestId: uid(), connectionId: draft.step.connectionId, workflowId: draft.step.workflowId, source: draft.step.source, chatId: ctx.getActiveChat().chatId }
     picker.timer = setTimeout(() => {
       cancelPicker(); browserAvailable = false; updateBrowserControl()
       showError(new Error('Image Browser did not open. Enable Image Browser v0.1.9 or later, then refresh QuickGen.'))
@@ -150,15 +203,30 @@ export function setup(ctx: SpindleFrontendContext) {
     picker = undefined; updateBrowserControl()
     if (message.status === 'error') { showError(new Error(message.error || 'Image Browser could not open.')); return }
     if (message.status !== 'selected') return
-    validatingSource = true; updateBrowserControl(); renderStatus()
+    validatingSource = selected; updateBrowserControl(); renderStatus()
     void request<Asset>('qg_source_image', { imageId: message.imageId }).then((asset) => {
-      if (disposed || !draft || !state || draft.step !== selected.step || draft.kind !== selected.kind || draft.step.connectionId !== selected.connectionId || draft.step.workflowId !== selected.workflowId || draft.step.source !== selected.source || ctx.getActiveChat().chatId !== selected.chatId) return
-      state.selectedSource = asset; draft.step.source = asset.id; changed(); render()
-    }).catch(showError).finally(() => { validatingSource = false; if (!disposed) { updateBrowserControl(); renderStatus() } })
+      if (disposed || !draft || !state || validatingSource !== selected || ctx.getActiveChat().chatId !== selected.chatId || !supportsSourceImage(workflowFor(selected))) return
+      if (sameWorkflow(draft.step, selected)) {
+        state.selectedSource = asset
+        draft.step.source = asset.id
+        render()
+      } else {
+        const history = draft.workflowImages ??= []
+        const previous = history.find((entry) => sameWorkflow(entry, selected))
+        if (previous) previous.source = asset.id
+        else history.push({ connectionId: selected.connectionId, workflowId: selected.workflowId, source: asset.id, fields: {} })
+      }
+      changed(true)
+    }).catch((reason) => {
+      if (!disposed && validatingSource === selected) showError(reason)
+    }).finally(() => {
+      if (validatingSource !== selected) return
+      validatingSource = undefined
+      if (!disposed) { updateBrowserControl(); renderStatus() }
+    })
   })
   function renderStep() {
     const { kind, step } = draft!
-    defaultSelection(step)
     const connection = state!.catalog?.connections.find((c) => c.id === step.connectionId)
     const list = workflows(connection)
     const workflow = list.find((w) => w.id === step.workflowId)
@@ -166,12 +234,8 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!acceptsSource) step.source = 'none'
     const panel = el('section', '', 'qg-step')
     const connections = state!.catalog?.connections ?? []
-    panel.append(control('ComfyUI connection', select([{ value: '', label: 'Choose a connection' }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => {
-      step.connectionId = value; step.workflowId = ''; step.fields = {}; step.outputNodeId = ''; defaultSelection(step); changed(); render()
-    })))
-    panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => {
-      step.workflowId = value; step.fields = {}; step.outputNodeId = ''; changed(); render()
-    })))
+    panel.append(control('ComfyUI connection', select([{ value: '', label: 'Choose a connection' }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ''))))
+    panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))))
     panel.append(control('Main Preset', select([{ value: '', label: 'Use active Main Preset' }, ...(state!.catalog?.presets ?? []).map((p) => ({ value: p.id, label: p.name }))], step.presetId, (value) => { step.presetId = value; changed() })))
     panel.append(control('Media type', select([{ value: 'image', label: 'Image' }, { value: 'video', label: 'Video' }], kind, (value) => { draft!.kind = value as MediaKind; changed(); render() })))
     const output = control('Output', select([
@@ -188,25 +252,37 @@ export function setup(ctx: SpindleFrontendContext) {
     if (acceptsSource) {
       const sourceItems = [{ value: 'none', label: 'Use workflow image fields / no override' }, { value: 'last', label: 'Previous QuickGen image' }, ...state!.assets.map((asset) => ({ value: asset.id, label: asset.original_filename || asset.id }))]
       if (state!.selectedSource?.id === step.source && !state!.assets.some((asset) => asset.id === step.source)) sourceItems.push({ value: step.source, label: `Selected image: ${state!.selectedSource.original_filename || step.source}` })
-      panel.append(control('Source image override', select(sourceItems, step.source, (value) => { step.source = value; changed(); render() })))
+      const sourceControl = select(sourceItems, step.source, (value) => {
+        if (picker && sameWorkflow(step, picker)) cancelPicker()
+        if (validatingSource && sameWorkflow(step, validatingSource)) validatingSource = undefined
+        step.source = value
+        render(); changed(true)
+      })
+      sourceControl.id = 'qg-source-image'
+      panel.append(control('Source image override', sourceControl))
       const browserControl = el('div', '', 'qg-browser-control')
-      browserButton = button('Image Browser', openImageBrowser)
+      browserButton = button('Image Browser', openImageBrowser, 'qg-outline')
       browserHint = el('small'); browserHint.id = 'qg-image-browser-hint'
       browserButton.setAttribute('aria-describedby', browserHint.id)
       browserControl.append(browserButton, browserHint); panel.append(browserControl)
       updateBrowserControl()
       if (step.source !== 'none') panel.append(el('small', 'The source image override replaces the workflow’s Load Image value.'))
     }
-    const controls = fieldControls(workflow).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
+    const controls = fieldControls(workflow, connection?.inputImages).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
     const fields = el('details')
     fields.open = true
     fields.append(el('summary', `Workflow fields · ${controls.length}`))
     if (!controls.length) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
     for (const field of controls) {
       const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
-      const update = (value: Scalar) => { step.fields[field.key] = value; changed() }
+      const update = (value: Scalar) => { step.fields[field.key] = value; changed(field.imageChoice) }
       let node: HTMLElement
-      if (field.options.length) {
+      if (field.inputImage && connection?.inputImages !== undefined) {
+        const items: Array<{ value: string; label: string; disabled?: boolean }> = field.options.map((name) => ({ value: name, label: name }))
+        const available = field.options.includes(String(value))
+        if (!available) items.unshift({ value: '', label: items.length ? 'Choose a ComfyUI input image' : 'No ComfyUI input images', disabled: true })
+        node = select(items, available ? String(value) : '', update)
+      } else if (field.options.length) {
         node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === 'number' ? Number(value) : typeof field.value === 'boolean' ? value === 'true' : value))
       } else if (typeof field.value === 'boolean') {
         const input = el('input'); input.type = 'checkbox'; input.checked = Boolean(value); input.onchange = () => update(input.checked); node = input
@@ -216,6 +292,21 @@ export function setup(ctx: SpindleFrontendContext) {
       }
       if (field.semantic === 'init_image' && step.source !== 'none') (node.querySelector('select') ?? node as HTMLInputElement).disabled = true
       fields.append(control(field.label, node))
+    }
+    if (connection && workflow && controls.some((field) => field.inputImage)) {
+      const refreshImages = button(refreshingInputImages ? 'Refreshing ComfyUI images…' : 'Refresh ComfyUI images', async () => {
+        if (refreshingInputImages) return
+        refreshingInputImages = true
+        error = ''; render()
+        try {
+          connection.inputImages = await request<string[]>('qg_refresh_input_images', { connectionId: connection.id, workflowId: workflow.id }, 40_000)
+        } finally {
+          refreshingInputImages = false
+          render()
+        }
+      }, 'qg-outline')
+      refreshImages.disabled = refreshingInputImages
+      fields.append(refreshImages)
     }
     panel.append(fields)
     const advanced = el('details')
@@ -234,7 +325,7 @@ export function setup(ctx: SpindleFrontendContext) {
     return panel
   }
   async function generate() {
-    if (!draft || !state || validatingSource) return
+    if (!draft || !state || validatingSource || refreshingInputImages) return
     const chatId = ctx.getActiveChat().chatId
     if (!chatId) { renderStatus(); return }
     starting = true; error = ''; renderStatus()
@@ -273,7 +364,7 @@ export function setup(ctx: SpindleFrontendContext) {
     tab.setBadge(busy ? '…' : null)
     const actions = el('div', '', 'qg-actions')
     const generateButton = button(`Generate ${draft?.kind ?? 'video'}`, generate, 'qg-primary')
-    generateButton.disabled = !chatId || busy || validatingSource || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length
+    generateButton.disabled = !chatId || busy || !!validatingSource || refreshingInputImages || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length
     actions.append(generateButton)
     if (!chatId) {
       const hint = el('small', 'Open a chat to generate.')
@@ -363,23 +454,31 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!state.supported) root.append(el('p', 'QuickGen requires Lumiverse v1.2.4 or newer with the QuickGen APIs. Use a build containing those changes and restart Lumiverse.'))
     else if (!state.catalog) root.append(button('Grant generation permissions', async () => { await ctx.permissions.request(['image_gen', 'images']); await refresh() }))
     const toolbar = el('div', '', 'qg-toolbar')
-    toolbar.append(button('Refresh', async () => { await save(); await refresh() }))
+    const refreshPanel = button('Refresh', async () => { await save(); await refresh(true) })
+    refreshPanel.disabled = refreshingInputImages
+    toolbar.append(refreshPanel)
     savedLabel = el('span', 'Selection remembered', 'qg-saved'); toolbar.append(savedLabel)
     root.append(toolbar, renderStep())
     statusRoot = el('div'); root.append(statusRoot); renderStatus()
     root.append(el('footer', 'Your last selection is remembered in QuickGen. “Use active” is captured when a run starts. ImgGen’s active selections stay unchanged.'))
   }
-  async function refresh() {
+  async function refresh(pruneMissingWorkflows = false) {
     cancelPicker()
     browserAvailable = false
     ctx.events.emit?.(pickerEvents.probe, { version: 1, requester: 'quick_gen' })
     error = ''
-    const next = await request<Bootstrap>('qg_bootstrap')
+    const next = await request<Bootstrap>('qg_bootstrap', { pruneMissingWorkflows })
     if (disposed) return
     state = next
     unavailableMedia.clear()
     draft = clone(state.settings)
+    const step = draft.step
+    const { connectionId, workflowId } = step
+    defaultSelection(step)
+    const selectedDefault = connectionId !== step.connectionId || workflowId !== step.workflowId
+    if (selectedDefault) restoreWorkflowImages(draft, step)
     render()
+    if (selectedDefault && state.selectedSource?.id !== step.source) loadSelectedSource(step)
   }
   const offChat = ctx.events.on('CHAT_SWITCHED', () => { cancelPicker(); renderStatus() })
   const offChatState = ctx.state?.subscribe('chat.active', () => { cancelPicker(); renderStatus() })

@@ -7,7 +7,7 @@ export interface WorkflowConfig {
   field_options?: Record<string, string[]>
 }
 export interface Workflow { id: string; name: string; config: WorkflowConfig }
-export interface Connection { id: string; name: string; provider: string; metadata: Record<string, unknown> }
+export interface Connection { id: string; name: string; provider: string; metadata: Record<string, unknown>; inputImages?: string[] }
 export interface Preset { id: string; name: string; mode: 'custom' | 'parsed_custom' }
 export interface Catalog { activeId: string | null; activeConnectionId: string | null; presets: Preset[]; connections: Connection[] }
 export interface Step {
@@ -18,7 +18,8 @@ export interface Step {
 export interface Recipe { id: string; name: string; image: Step; video: Step }
 export interface LegacySettings { recipes: Recipe[]; selectedId: string }
 export type OutputTarget = 'preview' | 'chat_attachment' | 'attach_to_message'
-export interface Settings { kind: MediaKind; step: Step; outputTarget: OutputTarget }
+export interface WorkflowImageSelection { connectionId: string; workflowId: string; source: string; fields: Record<string, string> }
+export interface Settings { kind: MediaKind; step: Step; outputTarget: OutputTarget; workflowImages?: WorkflowImageSelection[] }
 export interface Asset { id: string; url: string; mime_type: string; original_filename: string; owner_chat_id?: string | null }
 export interface Result { imageId: string; mediaUrl: string; mediaType: MediaKind; mimeType: string; prompt: string; jobId?: string; chatId?: string; chatMessageId?: string; chatOutputTarget?: Exclude<OutputTarget, 'preview'>; attachToMessageId?: string; chatError?: string }
 export interface Job {
@@ -27,7 +28,7 @@ export interface Job {
   progress?: { step?: number; totalSteps?: number; nodeId?: string }
   image?: Result; video?: Result; error?: string; startedAt: number
 }
-export interface FieldControl { key: string; semantic: string; label: string; value: Scalar; options: string[] }
+export interface FieldControl { key: string; semantic: string; label: string; value: Scalar; options: string[]; inputImage: boolean; imageChoice: boolean }
 export const emptyStep = (kind: MediaKind): Step => ({
   connectionId: '', workflowId: '', presetId: '', prompt: '', negativePrompt: '', fields: {},
   source: 'none', outputNodeId: '', bypassLoras: kind === 'video', timeoutSeconds: kind === 'video' ? 1800 : 300,
@@ -48,7 +49,7 @@ export function supportsSourceImage(workflow?: Workflow): boolean {
   }) ?? false
 }
 
-export function fieldControls(workflow?: Workflow): FieldControl[] {
+export function fieldControls(workflow?: Workflow, inputImages?: string[]): FieldControl[] {
   if (!workflow) return []
   // ImgGen permits a node input to be mapped both to a standard role and as
   // a custom field. Render it once, retaining the standard injection behavior.
@@ -67,8 +68,21 @@ export function fieldControls(workflow?: Workflow): FieldControl[] {
     const value = node?.inputs[mapping.fieldName]
     if (!['string', 'number', 'boolean'].includes(typeof value)) return []
     const key = `${mapping.nodeId}:${mapping.fieldName}`
-    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll('_', ' ')} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value: value as Scalar, options: workflow.config.field_options?.[key] ?? [] }]
+    const imageField = customKeys.has(key) && mapping.fieldName === 'image' && typeof value === 'string'
+    const inputImage = imageField && node?.class_type === 'LoadImage'
+    const options = (inputImage ? inputImages : undefined) ?? workflow.config.field_options?.[key] ?? []
+    const imageChoice = imageField && (inputImage || options.length > 0)
+    return [{ key, semantic: mapping.mappedAs, label: `${mapping.fieldName.replaceAll('_', ' ')} · ${node?._meta?.title || node?.class_type || mapping.nodeId} (${mapping.nodeId})`, value: value as Scalar, options, inputImage, imageChoice }]
   })
+}
+
+export function inputImageValues(workflow: Workflow | undefined, fields: Step['fields']): Record<string, string> {
+  const files: Record<string, string> = {}
+  for (const field of fieldControls(workflow)) {
+    const value = fields[field.key]
+    if (field.imageChoice && typeof value === 'string') files[field.key] = value
+  }
+  return files
 }
 
 export function normalizeRecipe(raw: unknown): Recipe {
@@ -104,11 +118,12 @@ export function buildInput(step: Step, kind: MediaKind, catalog: Catalog, contex
   const sourceImageId = acceptsSource ? context.sourceImageId : undefined
   if (acceptsSource && step.source !== 'none' && !sourceImageId) throw new Error('Choose a source image or generate an image first.')
   const patch: Record<string, unknown> = { custom: {}, node_fields: {} }
-  for (const field of fieldControls(workflow)) {
+  for (const field of fieldControls(workflow, connection.inputImages)) {
     if (field.semantic.startsWith('lora_') && !step.bypassLoras) continue
     if (field.semantic === 'init_image' && sourceImageId) continue
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
     if (typeof value !== typeof field.value || (typeof value === 'number' && !Number.isFinite(value))) throw new Error(`Invalid value for ${field.label}.`)
+    if (field.inputImage && connection.inputImages !== undefined && !field.options.length) throw new Error('ComfyUI has no input images. Add an image and refresh the list.')
     if (field.options.length && !field.options.includes(String(value))) throw new Error(`Choose an available value for ${field.label}.`)
     if (field.semantic === 'custom') (patch.custom as Record<string, Scalar>)[field.key] = value
     else if (field.semantic === 'init_image') patch.init_image = value
@@ -132,7 +147,19 @@ export function normalizeSettings(raw: unknown): Settings {
   const input = raw as Partial<Settings> | null
   if (input?.kind !== 'image' && input?.kind !== 'video') throw new Error('Choose image or video output.')
   const recipe = normalizeRecipe({ id: 'launcher', name: 'QuickGen', [input.kind]: input.step })
-  return { kind: input.kind, step: recipe[input.kind], outputTarget: input.outputTarget === 'chat_attachment' || input.outputTarget === 'attach_to_message' ? input.outputTarget : 'preview' }
+  const workflowImages: WorkflowImageSelection[] = []
+  for (const entry of Array.isArray(input.workflowImages) ? input.workflowImages : []) {
+    if (!entry || typeof entry.connectionId !== 'string' || !entry.connectionId || typeof entry.workflowId !== 'string' || !entry.workflowId) continue
+    const fields = Object.fromEntries(Object.entries(entry.fields ?? {}).filter(([, value]) => typeof value === 'string'))
+    const source = typeof entry.source === 'string' && entry.source ? entry.source : 'none'
+    workflowImages.push({ connectionId: entry.connectionId, workflowId: entry.workflowId, source, fields })
+  }
+  return {
+    kind: input.kind,
+    step: recipe[input.kind],
+    outputTarget: input.outputTarget === 'chat_attachment' || input.outputTarget === 'attach_to_message' ? input.outputTarget : 'preview',
+    ...(workflowImages.length ? { workflowImages } : {}),
+  }
 }
 
 /** Use the host's authenticated asset route, never HTML or URLs supplied by a client. */

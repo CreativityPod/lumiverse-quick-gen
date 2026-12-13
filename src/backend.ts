@@ -1,5 +1,5 @@
 import type { Host } from './host-types'
-import { buildInput, chatContent, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
+import { buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
 declare const spindle: Host
 
 const jobs = new Map<string, Job>()
@@ -8,6 +8,8 @@ const activeIds = new Map<string, string>()
 const insertions = new Map<string, Promise<{ id: string; target: Exclude<OutputTarget, 'preview'> }>>()
 const STATE_PATH = 'selection.json'
 const LAST_PATH = 'last-job.json'
+const inputImagesPath = (connectionId: string) => `comfy-input-images-${encodeURIComponent(connectionId)}.json`
+interface CachedInputImages { apiUrl: string; files: string[] }
 const supported = () => typeof spindle.imageGen.getPromptPresets === 'function' && typeof spindle.imageGen.cancelNative === 'function'
 function send(userId: string, payload: unknown) { spindle.sendToFrontend(payload, userId) }
 async function settings(userId: string): Promise<Settings> {
@@ -21,12 +23,65 @@ function withSettings<T>(userId: string, work: () => Promise<T>): Promise<T> {
   locks.set(userId, pending)
   return pending.finally(() => { if (locks.get(userId) === pending) locks.delete(userId) })
 }
+async function pruneMissingWorkflows(userId: string): Promise<Settings> {
+  const selection = await settings(userId)
+  const step = selection.step
+  const remembered = selection.workflowImages ?? []
+  const ids = new Set(remembered.map((entry) => entry.connectionId))
+  if (step.connectionId) ids.add(step.connectionId)
+  // The catalog only lists the first page. Check saved connection IDs directly before removing preferences.
+  const connections = new Map(await Promise.all([...ids].map(async (id) => [id, await spindle.imageGen.getConnection(id, userId)] as const)))
+  const hasWorkflow = (connectionId: string, workflowId: string) => workflows(connections.get(connectionId) ?? undefined).some((workflow) => workflow.id === workflowId)
+  const kept = remembered.filter((entry) => hasWorkflow(entry.connectionId, entry.workflowId))
+  const connectionMissing = !!step.connectionId && !connections.get(step.connectionId)
+  const workflowMissing = !!step.connectionId && !!step.workflowId && !hasWorkflow(step.connectionId, step.workflowId)
+  if (kept.length === remembered.length && !connectionMissing && !workflowMissing) return selection
+
+  if (kept.length) selection.workflowImages = kept
+  else delete selection.workflowImages
+  if (connectionMissing || workflowMissing) {
+    selection.step = { ...step, connectionId: connectionMissing ? '' : step.connectionId, workflowId: '', fields: {}, source: 'none', outputNodeId: '' }
+  }
+  await spindle.userStorage.setJson(STATE_PATH, selection, { userId })
+  return selection
+}
 async function catalog(userId: string): Promise<Catalog> {
   if (!supported()) throw new Error('QuickGen requires Lumiverse v1.2.4 or newer with the QuickGen APIs. Use a build containing those changes and restart Lumiverse.')
   const [presets, connections] = await Promise.all([
     spindle.imageGen.getPromptPresets(userId), spindle.imageGen.listConnections(userId),
   ])
-  return { ...presets, connections: connections.filter((c) => c.provider === 'comfyui') }
+  const comfyConnections = connections.filter((connection) => connection.provider === 'comfyui')
+  return { ...presets, connections: await Promise.all(comfyConnections.map(async ({ id, name, provider, metadata, api_url }) => {
+    const connection = { id, name, provider, metadata }
+    if (!spindle.permissions.has('cors_proxy')) return connection
+    const cached = await spindle.userStorage.getJson<CachedInputImages | null>(inputImagesPath(id), { userId, fallback: null })
+    return cached && cached.apiUrl === api_url ? { ...connection, inputImages: cached.files } : connection
+  })) }
+}
+
+async function refreshInputImages(userId: string, connectionId: unknown, workflowId: unknown): Promise<string[]> {
+  if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission in Spindle.')
+  if (!spindle.permissions.has('cors_proxy')) throw new Error('A Lumiverse admin must grant QuickGen the CORS Proxy permission to refresh ComfyUI images.')
+  if (typeof connectionId !== 'string' || typeof workflowId !== 'string') throw new Error('Choose a ComfyUI connection and workflow.')
+  const connection = await spindle.imageGen.getConnection(connectionId, userId)
+  if (connection?.provider !== 'comfyui') throw new Error('Choose an available ComfyUI connection.')
+  const workflow = workflows(connection).find((entry) => entry.id === workflowId)
+  if (!fieldControls(workflow).some((field) => field.inputImage)) throw new Error('This workflow has no Load Image input exposed as a custom field.')
+
+  const baseUrl = (connection.api_url || 'http://localhost:8188').replace(/\/+$/, '')
+  const response = await spindle.cors(`${baseUrl}/object_info/LoadImage`, { headers: { 'Cache-Control': 'no-cache' } }).catch(() => {
+    throw new Error('Could not reach ComfyUI to refresh its input images.')
+  }) as { status: number; body: string }
+  if (response.status < 200 || response.status >= 300) throw new Error(`ComfyUI returned HTTP ${response.status} while refreshing input images.`)
+  let info: { LoadImage?: { input?: { required?: { image?: unknown } } } } | null
+  try { info = JSON.parse(response.body) }
+  catch { throw new Error('ComfyUI returned an invalid Load Image response.') }
+  const schema = info?.LoadImage?.input?.required?.image
+  const options: unknown = Array.isArray(schema) && (schema[0] === 'COMBO' ? schema[1]?.options : schema[0])
+  if (!Array.isArray(options) || !options.every((file) => typeof file === 'string')) throw new Error('ComfyUI did not return a Load Image file list.')
+  const files: string[] = [...new Set(options)]
+  await spindle.userStorage.setJson(inputImagesPath(connection.id), { apiUrl: connection.api_url, files }, { userId })
+  return files
 }
 async function assets(userId: string): Promise<Asset[]> {
   if (!spindle.permissions.has('images')) return []
@@ -168,18 +223,22 @@ async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job
 }
 
 spindle.onFrontendMessage(async (payload, userId) => {
-  const message = payload as { type?: string; requestId?: string; selection?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown } | null
+  const message = payload as { type?: string; requestId?: string; selection?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown; pruneMissingWorkflows?: unknown } | null
   if (!userId || !message?.type?.startsWith('qg_') || !message.requestId) return
   try {
     let result: unknown
     switch (message.type) {
       case 'qg_bootstrap': {
-        const selection = await settings(userId)
+        const available = spindle.permissions.has('image_gen') && supported() ? await catalog(userId) : null
+        const selection = message.pruneMissingWorkflows === true && available
+          ? await withSettings(userId, () => pruneMissingWorkflows(userId))
+          : await settings(userId)
         const selectedSource = ['none', 'last'].includes(selection.step.source) ? null : await sourceImage(selection.step.source, userId).catch(() => null)
-        result = { supported: supported(), settings: selection, catalog: spindle.permissions.has('image_gen') && supported() ? await catalog(userId) : null, assets: await assets(userId), selectedSource, job: await lastJob(userId) }
+        result = { supported: supported(), settings: selection, catalog: available, assets: await assets(userId), selectedSource, job: await lastJob(userId) }
         break
       }
       case 'qg_source_image': result = await sourceImage(message.imageId, userId); break
+      case 'qg_refresh_input_images': result = await refreshInputImages(userId, message.connectionId, message.workflowId); break
       case 'qg_save':
         result = await withSettings(userId, async () => {
           const state = normalizeSettings(message.selection)
