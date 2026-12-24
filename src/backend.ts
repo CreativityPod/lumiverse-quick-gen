@@ -1,7 +1,9 @@
 import type { Host } from './host-types'
-import { buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
+import { portraitInput, type PortraitSettings, buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
 declare const spindle: Host
 
+const portraitJobs = new Map<string, { id: string; cancelled: boolean }>()
+const portraitPath = 'portrait-workflows.json'
 const jobs = new Map<string, Job>()
 const locks = new Map<string, Promise<unknown>>()
 const activeIds = new Map<string, string>()
@@ -159,6 +161,42 @@ async function insertResult(userId: string, job: Job, kind: MediaKind, target: E
     if (insertions.get(key) === pending) insertions.delete(key)
   }
 }
+async function portraitPreferences(userId: string) {
+  return spindle.userStorage.getJson<PortraitSettings[]>(portraitPath, { userId, fallback: [] })
+}
+
+// Use the native generator and shared account reservation, but keep portrait
+// results out of the drawer's last-job history and chat posting actions.
+async function generatePortrait(userId: string, raw: unknown, chatId: unknown, jobId: unknown) {
+  if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
+  if (typeof chatId !== 'string' || !chatId || typeof jobId !== 'string' || !jobId || jobId.length > 128) {
+    throw new Error('Open the chat and try again.')
+  }
+  const drawer = jobs.get(userId)
+  if (portraitJobs.has(userId) || drawer?.status === 'running' || drawer?.status === 'cancelling') {
+    throw new Error('Wait for the current QuickGen job or cancel it.')
+  }
+  const job = { id: jobId, cancelled: false }
+  portraitJobs.set(userId, job)
+  try {
+    const options = await catalog(userId)
+    const { input, preferences } = portraitInput(raw, options, chatId, jobId)
+    const saved = await portraitPreferences(userId)
+    const others = saved.filter(entry => entry.connectionId !== preferences.connectionId || entry.workflowId !== preferences.workflowId)
+    if (job.cancelled) throw new Error('Generation cancelled.')
+    await spindle.userStorage.setJson(portraitPath, [preferences, ...others], { userId })
+    if (job.cancelled) throw new Error('Generation cancelled.')
+    const result = await spindle.imageGen.generateNative({ ...input, userId })
+    if (job.cancelled) throw new Error('Generation cancelled.')
+    if (!result.generated || !result.imageId || (result.mediaType && result.mediaType !== 'image')) {
+      throw new Error(result.reason || 'The workflow returned no saved image. Check the final output node.')
+    }
+    return { imageId: result.imageId }
+  } finally {
+    portraitJobs.delete(userId)
+  }
+}
+
 async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job> {
   if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission in Spindle.')
   if (typeof chatId !== 'string' || !chatId) throw new Error('Open a chat before generating.')
@@ -170,7 +208,7 @@ async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job
   const previous = await lastJob(userId)
   if ([...insertions.keys()].some((entry) => entry.startsWith(`${userId}:`))) throw new Error('Wait for the current chat output to finish.')
   // lastJob may yield, so recheck before acquiring the reservation.
-  if (jobs.get(userId)?.status === 'running' || jobs.get(userId)?.status === 'cancelling') throw new Error('QuickGen is already running.')
+  if (portraitJobs.has(userId) || jobs.get(userId)?.status === 'running' || jobs.get(userId)?.status === 'cancelling') throw new Error('QuickGen is already running.')
   const previousImage = previous?.image ? { ...previous.image, chatId: previous.image.chatId ?? previous.chatId } : undefined
   const job: Job = { id: crypto.randomUUID(), chatId, recipeName: 'QuickGen', mode: kind, phase: kind, status: 'running', startedAt: Date.now(), image: kind === 'video' ? previousImage : undefined }
   jobs.set(userId, job)
@@ -228,6 +266,21 @@ spindle.onFrontendMessage(async (payload, userId) => {
   try {
     let result: unknown
     switch (message.type) {
+      case 'qg_portrait_catalog': {
+        if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
+        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId) }
+        break
+      }
+      case 'qg_portrait_generate':
+        result = await generatePortrait(userId, message.selection, message.chatId, message.jobId)
+        break
+      case 'qg_portrait_cancel': {
+        const job = portraitJobs.get(userId)
+        if (!job || job.id !== message.jobId) { result = false; break }
+        job.cancelled = true
+        result = await spindle.imageGen.cancelNative(job.id, userId)
+        break
+      }
       case 'qg_bootstrap': {
         const available = spindle.permissions.has('image_gen') && supported() ? await catalog(userId) : null
         const selection = message.pruneMissingWorkflows === true && available
@@ -284,6 +337,11 @@ spindle.onFrontendMessage(async (payload, userId) => {
 })
 spindle.on('IMAGE_GEN_PROGRESS', (payload, userId) => {
   const progress = payload as { assetId?: string; step?: number; totalSteps?: number; nodeId?: string }
+  if (userId && progress.assetId && portraitJobs.get(userId)?.id === progress.assetId) {
+    const { assetId, step, totalSteps, nodeId } = progress
+    send(userId, { type: 'qg_portrait_progress', progress: { assetId, step, totalSteps, nodeId } })
+    return
+  }
   const job = userId ? jobs.get(userId) : undefined
   if (!job || !userId || progress.assetId !== activeIds.get(userId)) return
   job.progress = { step: progress.step, totalSteps: progress.totalSteps, nodeId: progress.nodeId }

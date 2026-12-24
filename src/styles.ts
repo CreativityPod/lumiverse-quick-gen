@@ -29,4 +29,13 @@ export const styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
+.qg.qg-portrait {padding:0; max-width:none}
+.qg-portrait fieldset {border:0; margin:0; padding:0; min-width:0}
+.qg-portrait fieldset>button {float:right; padding:0; min-height:0; font-size:12px; border:0; color:var(--lumiverse-primary)}
+.qg-portrait .qg-pair,.qg-portrait details[open] {display:grid; gap:0 14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.qg-portrait summary,.qg-portrait details>button {grid-column:1/-1}
+.qg-portrait label {min-width:0; overflow-wrap:anywhere}
+.qg-portrait .qg-actions {position:sticky; bottom:0; z-index:1; justify-content:flex-end; padding:12px 0 0; margin:12px 0 0; border-top:1px solid var(--qg-border); background:var(--lumiverse-bg)}
+.qg-portrait .qg-status {overflow-wrap:anywhere}
+.qg-portrait .qg-actions button {min-width:92px}
 `

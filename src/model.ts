@@ -175,3 +175,48 @@ export function migrateSettings(legacy?: LegacySettings | null): Settings {
   const kind = recipe?.video.workflowId ? 'video' : recipe?.image.workflowId ? 'image' : 'video'
   return normalizeSettings({ kind, step: recipe?.[kind] ?? emptyStep(kind) })
 }
+
+// Only workflow preferences travel between portrait sessions. The subject is
+// supplied by Living Cast for each review, even for two people with the same name.
+export type PortraitSettings = Pick<Step, 'connectionId' | 'workflowId' | 'negativePrompt' | 'fields' | 'outputNodeId' | 'timeoutSeconds'> & { composition: string }
+export interface PortraitCatalog { catalog: Catalog; preferences: PortraitSettings[] }
+export const portraitComposition = 'Solo upper-body portrait, facing the camera, relaxed neutral expression, centered at eye level. Full head and shoulders in frame with room around the face, soft even lighting, plain background.'
+export const portraitNegative = 'multiple people, cropped head, obstructed face, text, watermark'
+
+export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jobId: string) {
+  const { step } = normalizeSettings({ kind: 'image', step: raw })
+  const composition = (raw as Partial<PortraitSettings>)?.composition
+  if (typeof composition !== 'string' || !step.prompt.trim()) throw new Error('Enter a physical description for this portrait.')
+  // Native generation still expands macros in custom prompts. Keep the
+  // reviewed description literal, including when it came from tracked text.
+  if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join('\n'))) {
+    throw new Error('Replace macros with plain text before generating a portrait.')
+  }
+  const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step
+  const connection = catalog.connections.find(c => c.id === connectionId)
+  const workflow = workflows(connection).find(w => w.id === workflowId)
+  const negativePrompt = workflow?.config.field_mappings.some(m => m.mappedAs === 'negative_prompt') ? step.negativePrompt : ''
+  if (outputNodeId && !Object.hasOwn(workflow?.config.workflow_api_json ?? {}, outputNodeId)) {
+    throw new Error('Choose an available output node.')
+  }
+  const fields = Object.fromEntries(fieldControls(workflow, connection?.inputImages)
+    .filter(field => Object.hasOwn(step.fields, field.key))
+    .map(field => [field.key, step.fields[field.key]]))
+  const preferences: PortraitSettings = { connectionId, workflowId, negativePrompt, outputNodeId, timeoutSeconds, fields, composition }
+  const input = buildInput({
+    ...step, source: 'none', presetId: '', bypassLoras: true,
+    prompt: [composition.trim(), step.prompt.trim()].filter(Boolean).join('\n'),
+  }, 'image', { ...catalog, activeId: null }, { chatId, jobId })
+  return {
+    preferences,
+    input: {
+      ...input, skipParse: true, negativePrompt,
+      parameters: {
+        ...input.parameters, negativePrompt, referenceImages: [], resolvedSourceImages: [],
+        // Preserve an explicit blank even when the workflow embeds its own negative text.
+        comfyui_field_values: { ...input.parameters.comfyui_field_values, negative_prompt: negativePrompt },
+        includeCharacterAvatar: false, includePersonaAvatar: false,
+      },
+    },
+  }
+}
