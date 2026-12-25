@@ -1,5 +1,8 @@
+import { portraitDialog } from './portrait'
+import { generationProgress } from './progress'
+import { control, defaultSelection, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
-import { fieldControls, inputImageValues, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type MediaKind, type OutputTarget, type Scalar, type Settings, type Step } from './model'
+import { drawerAssetId, inputImageValues, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type MediaKind, type OutputTarget, type Settings, type Step } from './model'
 import { styles } from './styles'
 interface Bootstrap { supported: boolean; settings: Settings; catalog: Catalog | null; assets: Asset[]; selectedSource?: Asset | null; job: Job | null }
 type WorkflowKey = Pick<Step, 'connectionId' | 'workflowId'>
@@ -39,9 +42,12 @@ export function setup(ctx: SpindleFrontendContext) {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => { pending.delete(requestId); reject(new Error('QuickGen did not respond. Check that its backend is enabled.')) }, timeout)
       pending.set(requestId, { resolve: (value) => resolve(value as T), reject, timer })
-      ctx.sendToBackend({ type, requestId, ...payload })
+      try { ctx.sendToBackend({ type, requestId, ...payload }) }
+      catch (reason) { clearTimeout(timer); pending.delete(requestId); reject(reason) }
     })
   }
+  const progress = generationProgress(ctx)
+  const portraits = portraitDialog(ctx, request, uid)
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload as { type?: string; job?: Job; requestId?: string; ok?: boolean; result?: unknown; error?: string }
     if (message.requestId) {
@@ -57,12 +63,6 @@ export function setup(ctx: SpindleFrontendContext) {
       renderStatus()
     }
   })
-  const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
-    const node = document.createElement(tag)
-    if (text) node.textContent = text
-    if (className) node.className = className
-    return node
-  }
   function button(text: string, run: () => void | Promise<void>, className = '') {
     const node = el('button', text, className)
     node.type = 'button'
@@ -70,29 +70,6 @@ export function setup(ctx: SpindleFrontendContext) {
     return node
   }
   function showError(reason: unknown) { error = reason instanceof Error ? reason.message : String(reason); renderStatus() }
-  function control(label: string, node: HTMLElement): HTMLElement {
-    const wrapper = el('label')
-    wrapper.append(el('span', label), node)
-    return wrapper
-  }
-  function select(items: Array<{ value: string; label: string; disabled?: boolean }>, value: string, changed: (value: string) => void) {
-    const node = el('select')
-    for (const item of items) { const option = el('option', item.label); option.value = item.value; option.disabled = item.disabled ?? false; node.append(option) }
-    if (value && !items.some((item) => item.value === value)) {
-      const missing = el('option', `Unavailable selection (${value})`); missing.value = value; node.append(missing)
-    }
-    node.value = value
-    node.onchange = () => changed(node.value)
-    const wrapper = el('span', '', 'qg-select')
-    wrapper.append(node)
-    return wrapper
-  }
-  function defaultSelection(step: Step) {
-    if (!state?.catalog) return
-    if (!step.connectionId) step.connectionId = state.catalog.connections.find((c) => c.id === state!.catalog!.activeConnectionId)?.id || state.catalog.connections[0]?.id || ''
-    const connection = state.catalog.connections.find((c) => c.id === step.connectionId)
-    if (!step.workflowId) step.workflowId = String(connection?.metadata.comfyui_active_workflow_id || workflows(connection)[0]?.id || '')
-  }
   async function save() {
     if (!draft || !state) return
     clearTimeout(saveTimer)
@@ -150,7 +127,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!draft || !state) return
     const step = draft.step
     const next: Step = { ...step, connectionId, workflowId, source: 'none', fields: {}, outputNodeId: '' }
-    defaultSelection(next)
+    defaultSelection(next, state.catalog)
     if (sameWorkflow(step, next)) {
       render()
       return
@@ -233,9 +210,7 @@ export function setup(ctx: SpindleFrontendContext) {
     const acceptsSource = supportsSourceImage(workflow)
     if (!acceptsSource) step.source = 'none'
     const panel = el('section', '', 'qg-step')
-    const connections = state!.catalog?.connections ?? []
-    panel.append(control('ComfyUI connection', select([{ value: '', label: 'Choose a connection' }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ''))))
-    panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))))
+    workflowSelectors(panel, step, state!.catalog, changeWorkflow)
     panel.append(control('Main Preset', select([{ value: '', label: 'Use active Main Preset' }, ...(state!.catalog?.presets ?? []).map((p) => ({ value: p.id, label: p.name }))], step.presetId, (value) => { step.presetId = value; changed() })))
     panel.append(control('Media type', select([{ value: 'image', label: 'Image' }, { value: 'video', label: 'Video' }], kind, (value) => { draft!.kind = value as MediaKind; changed(); render() })))
     const output = control('Output', select([
@@ -268,31 +243,7 @@ export function setup(ctx: SpindleFrontendContext) {
       updateBrowserControl()
       if (step.source !== 'none') panel.append(el('small', 'The source image override replaces the workflow’s Load Image value.'))
     }
-    const controls = fieldControls(workflow, connection?.inputImages).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
-    const fields = el('details')
-    fields.open = true
-    fields.append(el('summary', `Workflow fields · ${controls.length}`))
-    if (!controls.length) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
-    for (const field of controls) {
-      const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
-      const update = (value: Scalar) => { step.fields[field.key] = value; changed(field.imageChoice) }
-      let node: HTMLElement
-      if (field.inputImage && connection?.inputImages !== undefined) {
-        const items: Array<{ value: string; label: string; disabled?: boolean }> = field.options.map((name) => ({ value: name, label: name }))
-        const available = field.options.includes(String(value))
-        if (!available) items.unshift({ value: '', label: items.length ? 'Choose a ComfyUI input image' : 'No ComfyUI input images', disabled: true })
-        node = select(items, available ? String(value) : '', update)
-      } else if (field.options.length) {
-        node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === 'number' ? Number(value) : typeof field.value === 'boolean' ? value === 'true' : value))
-      } else if (typeof field.value === 'boolean') {
-        const input = el('input'); input.type = 'checkbox'; input.checked = Boolean(value); input.onchange = () => update(input.checked); node = input
-      } else {
-        const input = el('input'); input.type = typeof field.value === 'number' ? 'number' : 'text'; input.step = 'any'; input.value = String(value)
-        input.onchange = () => update(typeof field.value === 'number' ? Number(input.value) : input.value); node = input
-      }
-      if (field.semantic === 'init_image' && step.source !== 'none') (node.querySelector('select') ?? node as HTMLInputElement).disabled = true
-      fields.append(control(field.label, node))
-    }
+    const { fields, controls } = workflowFields(step, connection, workflow, changed)
     if (connection && workflow && controls.some((field) => field.inputImage)) {
       const refreshImages = button(refreshingInputImages ? 'Refreshing ComfyUI images…' : 'Refresh ComfyUI images', async () => {
         if (refreshingInputImages) return
@@ -315,10 +266,7 @@ export function setup(ctx: SpindleFrontendContext) {
       const input = el('textarea'); input.value = step[key]; input.onchange = () => { step[key] = input.value; changed() }
       advanced.append(control(label, input))
     }
-    const nodes = Object.entries(workflow?.config.workflow_api_json ?? {}).filter(([, node]) => /save|combine|preview|output/i.test(node.class_type))
-    advanced.append(control('Final output node', select([{ value: '', label: `Auto · saved ${kind} output` }, ...nodes.map(([id, node]) => ({ value: id, label: `${node._meta?.title || node.class_type} (${id})` }))], step.outputNodeId, (value) => { step.outputNodeId = value; changed() })))
-    const timeout = el('input'); timeout.type = 'number'; timeout.min = '15'; timeout.max = '3600'; timeout.value = String(step.timeoutSeconds); timeout.onchange = () => { step.timeoutSeconds = Number(timeout.value); changed() }
-    advanced.append(control('Generation timeout · seconds', timeout))
+    runOptions(advanced, step, kind, workflow, changed)
     const bypass = el('input'); bypass.type = 'checkbox'; bypass.checked = step.bypassLoras; bypass.onchange = () => { step.bypassLoras = bypass.checked; changed(); render() }
     const bypassLabel = control('Skip ImgGen character and active preset LoRAs for this step', bypass); bypassLabel.className = 'qg-check'; advanced.append(bypassLabel)
     panel.append(advanced)
@@ -336,7 +284,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (!activeChatId) return
       if (activeChatId !== chatId) throw new Error('The active chat changed. Generate again in the chat you want to use.')
       const started = await request<Job>('qg_start', { selection: clone(draft), chatId })
-      // A progress update can arrive before the start response.
+      // A newer job status can arrive before the start response.
       if (state.job?.id !== started.id) state.job = started
     } finally { starting = false; renderStatus() }
   }
@@ -359,7 +307,8 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!statusRoot || disposed) return
     statusRoot.replaceChildren()
     const job = state?.job
-    const busy = starting || job?.status === 'running' || job?.status === 'cancelling'
+    const running = job?.status === 'running' || job?.status === 'cancelling'
+    const busy = starting || running
     const chatId = ctx.getActiveChat().chatId
     tab.setBadge(busy ? '…' : null)
     const actions = el('div', '', 'qg-actions')
@@ -375,17 +324,16 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     if (busy && !starting) actions.append(button('Cancel', async () => { await request('qg_cancel') }, 'qg-danger'))
     statusRoot.append(actions)
-    const text = error || job?.error || (job ? `${job.recipeName} · ${job.status === 'running' ? `Generating ${job.phase}` : job.status}` : 'Choose a workflow and Main Preset, then generate.')
-    const status = el('div', text, 'qg-status')
-    status.setAttribute('role', error || job?.error ? 'alert' : 'status')
+    const preparing = starting && !running
+    const failure = !preparing && (error || job?.error)
+    const description = job ? `${job.recipeName} · ${job.status === 'running' ? `Generating ${job.phase}` : job.status}`
+      : 'Choose a workflow and Main Preset, then generate.'
+    const status = el('div', preparing ? 'Preparing generation…' : failure || description, 'qg-status')
+    status.setAttribute('role', failure ? 'alert' : 'status')
     status.setAttribute('aria-live', 'polite')
-    if (busy && job?.progress) {
-      const { step, totalSteps, nodeId } = job.progress
-      if (nodeId) status.append(el('div', `Node ${nodeId}${totalSteps ? ` · ${step || 0}/${totalSteps}` : ''}`))
-      const progress = el('progress')
-      if (totalSteps) { progress.max = totalSteps; progress.value = step || 0 }
-      status.append(progress)
-    }
+    if (running && job.chatId === chatId) progress.show(status, drawerAssetId(job), job.chatId)
+    else if (busy) progress.show(status)
+    else progress.clear()
     statusRoot.append(status)
     if (job?.chatId && job.chatId !== ctx.getActiveChat().chatId) statusRoot.append(el('p', 'These results belong to the chat where the job was started.'))
     const results = el('div', '', 'qg-results')
@@ -470,23 +418,26 @@ export function setup(ctx: SpindleFrontendContext) {
     const next = await request<Bootstrap>('qg_bootstrap', { pruneMissingWorkflows })
     if (disposed) return
     state = next
+    portraits.ready(next.supported, !!next.catalog)
     unavailableMedia.clear()
     draft = clone(state.settings)
     const step = draft.step
     const { connectionId, workflowId } = step
-    defaultSelection(step)
+    defaultSelection(step, state.catalog)
     const selectedDefault = connectionId !== step.connectionId || workflowId !== step.workflowId
     if (selectedDefault) restoreWorkflowImages(draft, step)
     render()
     if (selectedDefault && state.selectedSource?.id !== step.source) loadSelectedSource(step)
   }
-  const offChat = ctx.events.on('CHAT_SWITCHED', () => { cancelPicker(); renderStatus() })
-  const offChatState = ctx.state?.subscribe('chat.active', () => { cancelPicker(); renderStatus() })
+  const offChat = ctx.events.on('CHAT_SWITCHED', () => { portraits.chatChanged(); cancelPicker(); renderStatus() })
+  const offChatState = ctx.state?.subscribe('chat.active', () => { portraits.chatChanged(); cancelPicker(); renderStatus() })
   const offConnections = ctx.events.on('IMAGE_GEN_CONNECTION_CHANGED', () => { if (savedLabel) savedLabel.textContent = 'Connections changed · click Refresh' })
   render()
   void refresh().catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); render() })
   return () => {
     disposed = true
+    progress.clear()
+    portraits.destroy()
     cancelPicker()
     clearTimeout(saveTimer)
     for (const callback of pending.values()) { clearTimeout(callback.timer); callback.reject(new Error('QuickGen panel closed.')) }

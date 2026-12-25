@@ -1,6 +1,19 @@
-// QuickGen 0.1.9 — generated from src/.
+// QuickGen 0.2.2 — generated from src/.
 
 // src/model.ts
+var drawerAssetId = (job) => job.id + ":" + job.phase;
+var emptyStep = (kind) => ({
+  connectionId: "",
+  workflowId: "",
+  presetId: "",
+  prompt: "",
+  negativePrompt: "",
+  fields: {},
+  source: "none",
+  outputNodeId: "",
+  bypassLoras: kind === "video",
+  timeoutSeconds: kind === "video" ? 1800 : 300
+});
 function workflows(connection) {
   const entries = connection?.metadata.comfyui_workflows;
   if (Array.isArray(entries) && entries.length)
@@ -49,6 +62,477 @@ function inputImageValues(workflow, fields) {
   }
   return files;
 }
+var portraitComposition = "Solo upper-body portrait, facing the camera, relaxed neutral expression, centered at eye level. Full head and shoulders in frame with room around the face, soft even lighting, plain background.";
+var portraitNegative = "multiple people, cropped head, obstructed face, text, watermark";
+
+// src/controls.ts
+var el = (tag, text = "", className = "") => {
+  const node = document.createElement(tag);
+  if (text)
+    node.textContent = text;
+  if (className)
+    node.className = className;
+  return node;
+};
+function control(label, node) {
+  const wrapper = el("label");
+  wrapper.append(el("span", label), node);
+  return wrapper;
+}
+function select(items, value, changed) {
+  const node = el("select");
+  for (const item of items) {
+    const option = el("option", item.label);
+    option.value = item.value;
+    option.disabled = item.disabled ?? false;
+    node.append(option);
+  }
+  if (value && !items.some((item) => item.value === value)) {
+    const missing = el("option", `Unavailable selection (${value})`);
+    missing.value = value;
+    node.append(missing);
+  }
+  node.value = value;
+  node.onchange = () => changed(node.value);
+  const wrapper = el("span", "", "qg-select");
+  wrapper.append(node);
+  return wrapper;
+}
+function defaultSelection(step, catalog) {
+  if (!catalog)
+    return;
+  if (!step.connectionId)
+    step.connectionId = catalog.connections.find((c) => c.id === catalog.activeConnectionId)?.id || catalog.connections[0]?.id || "";
+  const connection = catalog.connections.find((c) => c.id === step.connectionId);
+  if (!step.workflowId)
+    step.workflowId = String(connection?.metadata.comfyui_active_workflow_id || workflows(connection)[0]?.id || "");
+}
+function workflowSelectors(panel, step, catalog, changeWorkflow) {
+  const list = workflows(catalog?.connections.find((c) => c.id === step.connectionId));
+  const connections = catalog?.connections ?? [];
+  panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
+  panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
+}
+function workflowFields(step, connection, workflow, changed) {
+  const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
+  const fields = el("details");
+  fields.open = true;
+  fields.append(el("summary", `Workflow fields · ${controls.length}`));
+  if (!controls.length)
+    fields.append(el("small", "Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here."));
+  for (const field of controls) {
+    const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
+    const update = (value) => {
+      step.fields[field.key] = value;
+      changed(field.imageChoice);
+    };
+    let node;
+    if (field.inputImage && connection?.inputImages !== undefined) {
+      const items = field.options.map((name) => ({ value: name, label: name }));
+      const available = field.options.includes(String(value));
+      if (!available)
+        items.unshift({ value: "", label: items.length ? "Choose a ComfyUI input image" : "No ComfyUI input images", disabled: true });
+      node = select(items, available ? String(value) : "", update);
+    } else if (field.options.length) {
+      node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === "number" ? Number(value) : typeof field.value === "boolean" ? value === "true" : value));
+    } else if (typeof field.value === "boolean") {
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = Boolean(value);
+      input.onchange = () => update(input.checked);
+      node = input;
+    } else {
+      const input = el("input");
+      input.type = typeof field.value === "number" ? "number" : "text";
+      input.step = "any";
+      input.required = input.type === "number";
+      input.value = String(value);
+      input.onchange = () => update(typeof field.value === "number" ? Number(input.value) : input.value);
+      node = input;
+    }
+    if (field.semantic === "init_image" && step.source !== "none")
+      (node.querySelector("select") ?? node).disabled = true;
+    fields.append(control(field.label, node));
+  }
+  return { fields, controls };
+}
+function runOptions(advanced, step, kind, workflow, changed) {
+  const nodes = Object.entries(workflow?.config.workflow_api_json ?? {}).filter(([, node]) => /save|combine|preview|output/i.test(node.class_type));
+  advanced.append(control("Final output node", select([{ value: "", label: `Auto · saved ${kind} output` }, ...nodes.map(([id, node]) => ({ value: id, label: `${node._meta?.title || node.class_type} (${id})` }))], step.outputNodeId, (value) => {
+    step.outputNodeId = value;
+    changed();
+  })));
+  const timeout = el("input");
+  timeout.type = "number";
+  timeout.required = true;
+  timeout.min = "15";
+  timeout.max = "3600";
+  timeout.value = String(step.timeoutSeconds);
+  timeout.onchange = () => {
+    step.timeoutSeconds = Number(timeout.value);
+    changed();
+  };
+  advanced.append(control("Generation timeout · seconds", timeout));
+}
+
+// src/progress.ts
+function generationProgress(ctx) {
+  const label = el("div");
+  const bar = el("progress");
+  bar.setAttribute("aria-label", "Generation progress");
+  let active;
+  let unsubscribe;
+  function clear() {
+    active = undefined;
+    unsubscribe?.();
+    unsubscribe = undefined;
+    label.remove();
+    bar.remove();
+    label.textContent = "";
+    bar.removeAttribute("value");
+    bar.removeAttribute("max");
+  }
+  function show(parent, assetId, chatId) {
+    if (active?.assetId !== assetId || active?.chatId !== chatId) {
+      clear();
+      if (assetId && chatId) {
+        const job = { assetId, chatId };
+        active = job;
+        let node = "";
+        let steps = "";
+        unsubscribe = ctx.events.on("IMAGE_GEN_PROGRESS", (payload) => {
+          const event = payload;
+          if (active !== job || event?.assetId !== assetId || event.chatId !== chatId)
+            return;
+          const { nodeId, step, totalSteps } = event;
+          if (typeof nodeId === "string" && nodeId)
+            node = "Node " + nodeId;
+          if (typeof totalSteps === "number" && Number.isFinite(totalSteps) && totalSteps > 0 && typeof step === "number" && Number.isFinite(step)) {
+            bar.max = totalSteps;
+            bar.value = Math.min(totalSteps, Math.max(0, step));
+            steps = "Step " + bar.value + "/" + bar.max;
+          }
+          const text = [node, steps].filter(Boolean).join(" · ");
+          if (label.textContent !== text)
+            label.textContent = text;
+        });
+      }
+    }
+    parent.append(label, bar);
+  }
+  return { show, clear };
+}
+
+// src/portrait.ts
+var channel = "quick_gen:portrait:";
+var requester = "story_continuity_engine";
+function portraitDialog(ctx, request, uid) {
+  let active;
+  let disposed = false;
+  let availability = "loading";
+  function emit(event, data) {
+    try {
+      ctx.events.emit?.(channel + event, { version: 1, provider: "quick_gen", ...data });
+    } catch (error) {
+      if (!disposed)
+        throw error;
+    }
+  }
+  function announce() {
+    emit("availability", { requesters: [requester], available: !availability, reason: availability });
+  }
+  function open(payload) {
+    const incoming = payload;
+    if (disposed || incoming?.version !== 1 || incoming.requester !== requester || typeof incoming.requestId !== "string" || !incoming.requestId || incoming.requestId.length > 256 || typeof incoming.name !== "string" || typeof incoming.prompt !== "string")
+      return;
+    const { chatId, requestId, name, prompt } = incoming;
+    const reply = (status, extra = {}) => emit("result", { requester, requestId, chatId, status, ...extra });
+    if (active || availability || !chatId || ctx.getActiveChat().chatId !== chatId) {
+      reply("error", { error: active ? "Close the current portrait review first." : "Reopen Living Cast in the active chat." });
+      return;
+    }
+    let modal;
+    const root = el("div", "", "qg qg-portrait");
+    const form = el("fieldset");
+    const status = el("div", "Loading saved ComfyUI workflows…", "qg-status");
+    status.setAttribute("role", "status");
+    const actions = el("div", "", "qg-actions");
+    const cancel = el("button", "Cancel");
+    const generate = el("button", "Generate image", "qg-primary");
+    cancel.type = generate.type = "button";
+    generate.disabled = true;
+    actions.append(cancel, generate);
+    root.append(form, status, actions);
+    let jobId;
+    let loading = true;
+    let data;
+    let step;
+    let composition = portraitComposition;
+    let description = typeof incoming.editedPrompt === "string" ? incoming.editedPrompt : prompt;
+    const drafts = new Map;
+    const key = (value) => JSON.stringify([value.connectionId, value.workflowId]);
+    const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId;
+    const session = { id: requestId, chatId, close: () => modal.dismiss() };
+    const progress = generationProgress(ctx);
+    function stopJob() {
+      progress.clear();
+      if (jobId)
+        request("qg_portrait_cancel", { jobId }).catch(() => {});
+      jobId = undefined;
+    }
+    function mount(running) {
+      const previous = modal;
+      const next = ctx.ui.showModal({
+        title: "QuickGen · Portrait — " + name,
+        width: running ? 460 : 680,
+        maxHeight: 820,
+        persistent: running
+      });
+      modal = next;
+      next.onDismiss(() => {
+        if (modal !== next || active !== session)
+          return;
+        active = undefined;
+        stopJob();
+        reply("cancelled");
+      });
+      next.root.append(root);
+      previous?.dismiss();
+    }
+    try {
+      mount(false);
+    } catch (reason) {
+      reply("error", { error: String(reason) });
+      return;
+    }
+    active = session;
+    cancel.onclick = session.close;
+    const close = el("button", "×", "qg-portrait-close");
+    close.setAttribute("aria-label", "Close portrait generation");
+    const stop = el("button", "Cancel generation");
+    const confirm = el("button", "Cancel generation", "qg-danger");
+    const resume = el("button", "Continue generating", "qg-primary");
+    const question = el("div", "", "qg-cancel-question");
+    question.setAttribute("role", "alert");
+    question.append(el("strong", "Cancel portrait generation?"), el("p", "Closing this window will request cancellation of the current portrait."));
+    function showProgress(asking) {
+      if (!jobId || !current())
+        return;
+      if (asking) {
+        root.replaceChildren(status, question, actions);
+        actions.replaceChildren(confirm, resume);
+        resume.focus();
+      } else {
+        root.replaceChildren(close, status, actions);
+        actions.replaceChildren(stop);
+        stop.focus();
+      }
+    }
+    close.onclick = stop.onclick = () => showProgress(true);
+    resume.onclick = () => showProgress(false);
+    confirm.onclick = () => {
+      if (jobId && current() && root.contains(confirm))
+        session.close();
+    };
+    root.onkeydown = (event) => {
+      if (!jobId || !current())
+        return;
+      const asking = root.contains(question);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          showProgress(!asking);
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        const [first, second] = asking ? [confirm, resume] : [close, stop];
+        if (event.target === first)
+          second.focus();
+        else
+          first.focus();
+      }
+    };
+    reply("opened");
+    cancel.focus();
+    function message(text, error = false) {
+      status.setAttribute("role", error ? "alert" : "status");
+      status.textContent = text;
+      status.hidden = !text;
+    }
+    function failed(reason) {
+      if (current())
+        message(reason instanceof Error ? reason.message : String(reason), true);
+    }
+    function choose(connectionId, workflowId) {
+      if (step)
+        drafts.set(key(step), { step, composition });
+      const next = { ...emptyStep("image"), connectionId, workflowId, bypassLoras: true, negativePrompt: portraitNegative };
+      defaultSelection(next, data.catalog);
+      const draft = drafts.get(key(next));
+      const saved = data.preferences.find((p) => p.connectionId === next.connectionId && p.workflowId === next.workflowId);
+      step = draft?.step ?? { ...next, ...saved, fields: { ...saved?.fields } };
+      composition = draft?.composition ?? saved?.composition ?? portraitComposition;
+      render();
+    }
+    function render() {
+      form.replaceChildren();
+      const { catalog } = data;
+      const connection = catalog.connections.find((c) => c.id === step.connectionId);
+      const workflow = workflows(connection).find((w) => w.id === step.workflowId);
+      const selectors = el("div", "", "qg-pair");
+      workflowSelectors(selectors, step, catalog, choose);
+      form.append(selectors);
+      const positive = el("textarea");
+      positive.rows = 4;
+      positive.value = description;
+      positive.placeholder = "Enter visible character details to generate a portrait.";
+      positive.oninput = () => {
+        description = positive.value;
+        validate();
+      };
+      const reset = el("button", "Reset from SCE");
+      reset.type = "button";
+      reset.onclick = () => {
+        positive.value = description = prompt;
+        validate();
+        positive.focus();
+      };
+      form.append(reset, control("Positive prompt · character", positive));
+      const framing = el("textarea");
+      framing.value = composition;
+      framing.oninput = () => {
+        composition = framing.value;
+      };
+      const negative = el("textarea");
+      negative.disabled = !workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt");
+      negative.value = negative.disabled ? "" : step.negativePrompt;
+      negative.placeholder = negative.disabled ? "No negative prompt mapping in this workflow." : "";
+      negative.oninput = () => {
+        step.negativePrompt = negative.value;
+      };
+      form.append(control("Composition · added before the character", framing), control("Negative prompt", negative));
+      const { fields, controls } = workflowFields(step, connection, workflow, () => {});
+      if (connection && workflow && controls.some((field) => field.inputImage)) {
+        const refresh = el("button", "Refresh ComfyUI images");
+        refresh.type = "button";
+        refresh.onclick = async () => {
+          loading = form.disabled = generate.disabled = true;
+          message("Refreshing images…");
+          try {
+            connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
+            if (current())
+              render();
+          } catch (reason) {
+            failed(reason);
+          } finally {
+            loading = form.disabled = false;
+            if (current())
+              validate();
+          }
+        };
+        fields.append(refresh);
+      }
+      const advanced = el("details");
+      advanced.append(el("summary", "Run options"));
+      runOptions(advanced, step, "image", workflow, () => {});
+      form.append(fields, advanced);
+      const problem = !catalog.connections.length ? "Save a ComfyUI connection in ImgGen first." : !workflow ? "Choose a saved text-to-image workflow." : !workflow.config.field_mappings.some((m) => m.mappedAs === "positive_prompt") ? "Map a positive prompt in ImgGen for this workflow." : "";
+      function validate() {
+        generate.disabled = !!problem || !description.trim() || loading || !!jobId;
+      }
+      message(problem, !!problem);
+      validate();
+    }
+    generate.onclick = async () => {
+      if (jobId || loading || !current() || generate.disabled)
+        return;
+      for (const input of form.querySelectorAll("input,select")) {
+        if (input.checkValidity())
+          continue;
+        const group = input.closest("details");
+        if (group)
+          group.open = true;
+        input.reportValidity();
+        return;
+      }
+      try {
+        mount(true);
+      } catch (reason) {
+        failed(reason);
+        return;
+      }
+      jobId = uid();
+      message("Generating portrait…");
+      showProgress(false);
+      try {
+        progress.show(status, jobId, chatId);
+        const result = await request("qg_portrait_generate", {
+          jobId,
+          chatId,
+          selection: { ...step, prompt: description, composition }
+        }, (step.timeoutSeconds + 60) * 1000);
+        if (!current())
+          return;
+        progress.clear();
+        jobId = undefined;
+        active = undefined;
+        modal.dismiss();
+        reply("selected", { imageId: result.imageId, editedPrompt: description });
+      } catch (reason) {
+        if (!current())
+          return;
+        stopJob();
+        actions.replaceChildren(cancel, generate);
+        root.replaceChildren(form, status, actions);
+        try {
+          mount(false);
+        } catch {}
+        failed(reason);
+        generate.focus();
+      }
+    };
+    request("qg_portrait_catalog").then((result) => {
+      if (!current())
+        return;
+      data = result;
+      loading = false;
+      const last = data.preferences[0];
+      choose(last?.connectionId ?? "", last?.workflowId ?? "");
+      form.querySelector("textarea")?.focus({ preventScroll: true });
+    }).catch(failed);
+  }
+  const off = [
+    ctx.events.on(channel + "probe", announce),
+    ctx.events.on(channel + "request", open),
+    ctx.events.on(channel + "cancel", (payload) => {
+      const event = payload;
+      if (event?.version === 1 && event.requester === requester && active && active.id === event.requestId && active.chatId === event.chatId)
+        active.close();
+    }),
+    ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (payload) => {
+      if (payload?.identifier === requester)
+        active?.close();
+    })
+  ];
+  return {
+    ready(supported, permitted) {
+      availability = !supported || !ctx.ui.showModal ? "unsupported" : !permitted ? "permission" : "";
+      announce();
+    },
+    chatChanged() {
+      if (active && active.chatId !== ctx.getActiveChat().chatId)
+        active.close();
+    },
+    destroy() {
+      disposed = true;
+      active?.close();
+      availability = "unloaded";
+      announce();
+      for (const unsubscribe of off)
+        unsubscribe?.();
+    }
+  };
+}
 
 // src/styles.ts
 var styles = `
@@ -82,6 +566,19 @@ var styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
+.qg.qg-portrait {padding:0; max-width:none}
+.qg-portrait fieldset {border:0; margin:0; padding:0; min-width:0}
+.qg-portrait fieldset>button {float:right; padding:0; min-height:0; font-size:12px; border:0; color:var(--lumiverse-primary)}
+.qg-portrait .qg-pair,.qg-portrait details[open] {display:grid; gap:0 14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
+.qg-portrait summary,.qg-portrait details>button {grid-column:1/-1}
+.qg-portrait label {min-width:0; overflow-wrap:anywhere}
+.qg-portrait .qg-actions {position:sticky; bottom:0; z-index:1; justify-content:flex-end; padding:12px 0 0; margin:12px 0 0; border-top:1px solid var(--qg-border); background:var(--lumiverse-bg)}
+.qg-portrait .qg-status {overflow-wrap:anywhere}
+.qg-portrait .qg-portrait-close {float:right; font-size:22px; line-height:1; margin:4px 4px 0 8px; border:0; min-width:36px}
+.qg-portrait .qg-portrait-close + .qg-status {margin-top:0; padding-right:52px}
+.qg-portrait .qg-cancel-question {margin-top:16px}
+.qg-portrait .qg-cancel-question p {margin:5px 0 0}
+.qg-portrait .qg-actions button {min-width:92px}
 `;
 
 // src/frontend.ts
@@ -122,9 +619,17 @@ function setup(ctx) {
         reject(new Error("QuickGen did not respond. Check that its backend is enabled."));
       }, timeout);
       pending.set(requestId, { resolve: (value) => resolve(value), reject, timer });
-      ctx.sendToBackend({ type, requestId, ...payload });
+      try {
+        ctx.sendToBackend({ type, requestId, ...payload });
+      } catch (reason) {
+        clearTimeout(timer);
+        pending.delete(requestId);
+        reject(reason);
+      }
     });
   }
+  const progress = generationProgress(ctx);
+  const portraits = portraitDialog(ctx, request, uid);
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload;
     if (message.requestId) {
@@ -143,14 +648,6 @@ function setup(ctx) {
       renderStatus();
     }
   });
-  const el = (tag, text = "", className = "") => {
-    const node = document.createElement(tag);
-    if (text)
-      node.textContent = text;
-    if (className)
-      node.className = className;
-    return node;
-  };
   function button(text, run, className = "") {
     const node = el("button", text, className);
     node.type = "button";
@@ -162,39 +659,6 @@ function setup(ctx) {
   function showError(reason) {
     error = reason instanceof Error ? reason.message : String(reason);
     renderStatus();
-  }
-  function control(label, node) {
-    const wrapper = el("label");
-    wrapper.append(el("span", label), node);
-    return wrapper;
-  }
-  function select(items, value, changed) {
-    const node = el("select");
-    for (const item of items) {
-      const option = el("option", item.label);
-      option.value = item.value;
-      option.disabled = item.disabled ?? false;
-      node.append(option);
-    }
-    if (value && !items.some((item) => item.value === value)) {
-      const missing = el("option", `Unavailable selection (${value})`);
-      missing.value = value;
-      node.append(missing);
-    }
-    node.value = value;
-    node.onchange = () => changed(node.value);
-    const wrapper = el("span", "", "qg-select");
-    wrapper.append(node);
-    return wrapper;
-  }
-  function defaultSelection(step) {
-    if (!state?.catalog)
-      return;
-    if (!step.connectionId)
-      step.connectionId = state.catalog.connections.find((c) => c.id === state.catalog.activeConnectionId)?.id || state.catalog.connections[0]?.id || "";
-    const connection = state.catalog.connections.find((c) => c.id === step.connectionId);
-    if (!step.workflowId)
-      step.workflowId = String(connection?.metadata.comfyui_active_workflow_id || workflows(connection)[0]?.id || "");
   }
   async function save() {
     if (!draft || !state)
@@ -270,7 +734,7 @@ function setup(ctx) {
       return;
     const step = draft.step;
     const next = { ...step, connectionId, workflowId, source: "none", fields: {}, outputNodeId: "" };
-    defaultSelection(next);
+    defaultSelection(next, state.catalog);
     if (sameWorkflow(step, next)) {
       render();
       return;
@@ -379,9 +843,7 @@ function setup(ctx) {
     if (!acceptsSource)
       step.source = "none";
     const panel = el("section", "", "qg-step");
-    const connections = state.catalog?.connections ?? [];
-    panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
-    panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
+    workflowSelectors(panel, step, state.catalog, changeWorkflow);
     panel.append(control("Main Preset", select([{ value: "", label: "Use active Main Preset" }, ...(state.catalog?.presets ?? []).map((p) => ({ value: p.id, label: p.name }))], step.presetId, (value) => {
       step.presetId = value;
       changed();
@@ -428,45 +890,7 @@ function setup(ctx) {
       if (step.source !== "none")
         panel.append(el("small", "The source image override replaces the workflow’s Load Image value."));
     }
-    const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
-    const fields = el("details");
-    fields.open = true;
-    fields.append(el("summary", `Workflow fields · ${controls.length}`));
-    if (!controls.length)
-      fields.append(el("small", "Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here."));
-    for (const field of controls) {
-      const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
-      const update = (value) => {
-        step.fields[field.key] = value;
-        changed(field.imageChoice);
-      };
-      let node;
-      if (field.inputImage && connection?.inputImages !== undefined) {
-        const items = field.options.map((name) => ({ value: name, label: name }));
-        const available = field.options.includes(String(value));
-        if (!available)
-          items.unshift({ value: "", label: items.length ? "Choose a ComfyUI input image" : "No ComfyUI input images", disabled: true });
-        node = select(items, available ? String(value) : "", update);
-      } else if (field.options.length) {
-        node = select(field.options.map((value) => ({ value, label: value })), String(value), (value) => update(typeof field.value === "number" ? Number(value) : typeof field.value === "boolean" ? value === "true" : value));
-      } else if (typeof field.value === "boolean") {
-        const input = el("input");
-        input.type = "checkbox";
-        input.checked = Boolean(value);
-        input.onchange = () => update(input.checked);
-        node = input;
-      } else {
-        const input = el("input");
-        input.type = typeof field.value === "number" ? "number" : "text";
-        input.step = "any";
-        input.value = String(value);
-        input.onchange = () => update(typeof field.value === "number" ? Number(input.value) : input.value);
-        node = input;
-      }
-      if (field.semantic === "init_image" && step.source !== "none")
-        (node.querySelector("select") ?? node).disabled = true;
-      fields.append(control(field.label, node));
-    }
+    const { fields, controls } = workflowFields(step, connection, workflow, changed);
     if (connection && workflow && controls.some((field) => field.inputImage)) {
       const refreshImages = button(refreshingInputImages ? "Refreshing ComfyUI images…" : "Refresh ComfyUI images", async () => {
         if (refreshingInputImages)
@@ -496,21 +920,7 @@ function setup(ctx) {
       };
       advanced.append(control(label, input));
     }
-    const nodes = Object.entries(workflow?.config.workflow_api_json ?? {}).filter(([, node]) => /save|combine|preview|output/i.test(node.class_type));
-    advanced.append(control("Final output node", select([{ value: "", label: `Auto · saved ${kind} output` }, ...nodes.map(([id, node]) => ({ value: id, label: `${node._meta?.title || node.class_type} (${id})` }))], step.outputNodeId, (value) => {
-      step.outputNodeId = value;
-      changed();
-    })));
-    const timeout = el("input");
-    timeout.type = "number";
-    timeout.min = "15";
-    timeout.max = "3600";
-    timeout.value = String(step.timeoutSeconds);
-    timeout.onchange = () => {
-      step.timeoutSeconds = Number(timeout.value);
-      changed();
-    };
-    advanced.append(control("Generation timeout · seconds", timeout));
+    runOptions(advanced, step, kind, workflow, changed);
     const bypass = el("input");
     bypass.type = "checkbox";
     bypass.checked = step.bypassLoras;
@@ -582,7 +992,8 @@ function setup(ctx) {
       return;
     statusRoot.replaceChildren();
     const job = state?.job;
-    const busy = starting || job?.status === "running" || job?.status === "cancelling";
+    const running = job?.status === "running" || job?.status === "cancelling";
+    const busy = starting || running;
     const chatId = ctx.getActiveChat().chatId;
     tab.setBadge(busy ? "…" : null);
     const actions = el("div", "", "qg-actions");
@@ -601,21 +1012,18 @@ function setup(ctx) {
         await request("qg_cancel");
       }, "qg-danger"));
     statusRoot.append(actions);
-    const text = error || job?.error || (job ? `${job.recipeName} · ${job.status === "running" ? `Generating ${job.phase}` : job.status}` : "Choose a workflow and Main Preset, then generate.");
-    const status = el("div", text, "qg-status");
-    status.setAttribute("role", error || job?.error ? "alert" : "status");
+    const preparing = starting && !running;
+    const failure = !preparing && (error || job?.error);
+    const description = job ? `${job.recipeName} · ${job.status === "running" ? `Generating ${job.phase}` : job.status}` : "Choose a workflow and Main Preset, then generate.";
+    const status = el("div", preparing ? "Preparing generation…" : failure || description, "qg-status");
+    status.setAttribute("role", failure ? "alert" : "status");
     status.setAttribute("aria-live", "polite");
-    if (busy && job?.progress) {
-      const { step, totalSteps, nodeId } = job.progress;
-      if (nodeId)
-        status.append(el("div", `Node ${nodeId}${totalSteps ? ` · ${step || 0}/${totalSteps}` : ""}`));
-      const progress = el("progress");
-      if (totalSteps) {
-        progress.max = totalSteps;
-        progress.value = step || 0;
-      }
-      status.append(progress);
-    }
+    if (running && job.chatId === chatId)
+      progress.show(status, drawerAssetId(job), job.chatId);
+    else if (busy)
+      progress.show(status);
+    else
+      progress.clear();
     statusRoot.append(status);
     if (job?.chatId && job.chatId !== ctx.getActiveChat().chatId)
       statusRoot.append(el("p", "These results belong to the chat where the job was started."));
@@ -735,11 +1143,12 @@ function setup(ctx) {
     if (disposed)
       return;
     state = next;
+    portraits.ready(next.supported, !!next.catalog);
     unavailableMedia.clear();
     draft = clone(state.settings);
     const step = draft.step;
     const { connectionId, workflowId } = step;
-    defaultSelection(step);
+    defaultSelection(step, state.catalog);
     const selectedDefault = connectionId !== step.connectionId || workflowId !== step.workflowId;
     if (selectedDefault)
       restoreWorkflowImages(draft, step);
@@ -748,10 +1157,12 @@ function setup(ctx) {
       loadSelectedSource(step);
   }
   const offChat = ctx.events.on("CHAT_SWITCHED", () => {
+    portraits.chatChanged();
     cancelPicker();
     renderStatus();
   });
   const offChatState = ctx.state?.subscribe("chat.active", () => {
+    portraits.chatChanged();
     cancelPicker();
     renderStatus();
   });
@@ -766,6 +1177,8 @@ function setup(ctx) {
   });
   return () => {
     disposed = true;
+    progress.clear();
+    portraits.destroy();
     cancelPicker();
     clearTimeout(saveTimer);
     for (const callback of pending.values()) {

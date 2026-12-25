@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.1.9
+**Current version:** 0.2.2
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -24,7 +24,7 @@ To update QuickGen, replace the installed extension files with the latest versio
 - **Image Browser integration:** Select **Image Browser** to browse generated images and uploads, search the full library, and choose one source image. Select **Use image** to confirm or **Cancel** to keep the current source. Image Browser v0.1.9 or later must be enabled with its **Images** permission; otherwise, the button is disabled.
 - **Find the current source:** Reopen **Image Browser** to reveal your selected source on its current page. Uploaded images open in Non-generated. With no specific source image, or if the selected image is unavailable, the picker starts on Generated page 1.
 - **Chat output:** Preview a result, insert it as a new chat message, or attach it to the last message. Unposted image previews can also be added to chat afterward. For videos, select the chat output before generating.
-- **Progress and cancellation:** Follow generation progress, cancel an active run, and open completed images or videos.
+- **Progress and cancellation:** The drawer and portrait dialog show a progress bar as soon as generation starts. It animates while waiting for step counts and shows the current node and sampling steps when available. Step counts apply to the current sampling stage. You can cancel an active run and open completed images or videos.
 - **Result status:** See whether a result has been inserted or attached. Unavailable media displays an explanatory message. Prompt details are hidden during generation and when the corresponding result is unavailable.
 
 ### Generate a result
@@ -36,7 +36,21 @@ To update QuickGen, replace the installed extension files with the latest versio
 
 Generation is available only while a chat is open. If no chat is active, the Generate button is disabled and **Open a chat to generate.** appears beside it.
 
+### Review a Living Cast portrait
+
+In Story Continuity Engine 1.11.0 or later, open **Manage Living Cast** and choose **Generate** on a character. QuickGen opens a separate dialog with your saved ImgGen ComfyUI connections and workflows. Choose a text-to-image workflow with a mapped positive prompt. Review the character description, composition, negative prompt and workflow fields. **Reset from SCE** restores the tracked description. Use plain text without chat macros.
+
+**Generate image** runs one native image job and returns the Lumiverse image to SCE for cropping. The dialog remembers the last portrait workflow and saves composition, negative prompt, fields and run options per workflow when you generate. Each new character starts with their own description. Portraits leave your drawer settings, previous result and chat messages alone. The drawer and dialog can run one job at a time per account.
+
+During portrait generation, outside clicks are ignored. Select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
+
 ## Version history
+
+- **0.2.2** — Restored drawer and portrait progress on Lumiverse builds that restrict backend event subscriptions. Both views use the frontend progress event for the active job and chat.
+
+- **0.2.1** — Protected portrait generation from accidental dismissal and added cancellation confirmation.
+
+- **0.2.0** — Added the optional Living Cast portrait review dialog with shared ComfyUI controls.
 
 - **0.1.9** — Saves image selections as you make them and restores both picks for each workflow. Refresh cleans up preferences for deleted workflows and connections.
 - **0.1.8** — Added live refresh for ComfyUI input image dropdowns in QuickGen.

@@ -1,6 +1,7 @@
-// QuickGen 0.1.9 — generated from src/.
+// QuickGen 0.2.2 — generated from src/.
 
 // src/model.ts
+var drawerAssetId = (job) => job.id + ":" + job.phase;
 var emptyStep = (kind) => ({
   connectionId: "",
   workflowId: "",
@@ -160,8 +161,54 @@ function migrateSettings(legacy) {
   const kind = recipe?.video.workflowId ? "video" : recipe?.image.workflowId ? "image" : "video";
   return normalizeSettings({ kind, step: recipe?.[kind] ?? emptyStep(kind) });
 }
+function portraitInput(raw, catalog, chatId, jobId) {
+  const { step } = normalizeSettings({ kind: "image", step: raw });
+  const composition = raw?.composition;
+  if (typeof composition !== "string" || !step.prompt.trim())
+    throw new Error("Enter a physical description for this portrait.");
+  if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join(`
+`))) {
+    throw new Error("Replace macros with plain text before generating a portrait.");
+  }
+  const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step;
+  const connection = catalog.connections.find((c) => c.id === connectionId);
+  const workflow = workflows(connection).find((w) => w.id === workflowId);
+  const negativePrompt = workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt") ? step.negativePrompt : "";
+  if (outputNodeId && !Object.hasOwn(workflow?.config.workflow_api_json ?? {}, outputNodeId)) {
+    throw new Error("Choose an available output node.");
+  }
+  const fields = Object.fromEntries(fieldControls(workflow, connection?.inputImages).filter((field) => Object.hasOwn(step.fields, field.key)).map((field) => [field.key, step.fields[field.key]]));
+  const preferences = { connectionId, workflowId, negativePrompt, outputNodeId, timeoutSeconds, fields, composition };
+  const input = buildInput({
+    ...step,
+    source: "none",
+    presetId: "",
+    bypassLoras: true,
+    prompt: [composition.trim(), step.prompt.trim()].filter(Boolean).join(`
+`)
+  }, "image", { ...catalog, activeId: null }, { chatId, jobId });
+  return {
+    preferences,
+    input: {
+      ...input,
+      skipParse: true,
+      negativePrompt,
+      parameters: {
+        ...input.parameters,
+        negativePrompt,
+        referenceImages: [],
+        resolvedSourceImages: [],
+        comfyui_field_values: { ...input.parameters.comfyui_field_values, negative_prompt: negativePrompt },
+        includeCharacterAvatar: false,
+        includePersonaAvatar: false
+      }
+    }
+  };
+}
 
 // src/backend.ts
+var portraitJobs = new Map;
+var portraitPath = "portrait-workflows.json";
 var jobs = new Map;
 var locks = new Map;
 var activeIds = new Map;
@@ -349,6 +396,42 @@ async function insertResult(userId, job, kind, target = "chat_attachment") {
       insertions.delete(key);
   }
 }
+async function portraitPreferences(userId) {
+  return spindle.userStorage.getJson(portraitPath, { userId, fallback: [] });
+}
+async function generatePortrait(userId, raw, chatId, jobId) {
+  if (!spindle.permissions.has("image_gen"))
+    throw new Error("Grant QuickGen the Image Generation permission.");
+  if (typeof chatId !== "string" || !chatId || typeof jobId !== "string" || !jobId || jobId.length > 128) {
+    throw new Error("Open the chat and try again.");
+  }
+  const drawer = jobs.get(userId);
+  if (portraitJobs.has(userId) || drawer?.status === "running" || drawer?.status === "cancelling") {
+    throw new Error("Wait for the current QuickGen job or cancel it.");
+  }
+  const job = { id: jobId, cancelled: false };
+  portraitJobs.set(userId, job);
+  try {
+    const options = await catalog(userId);
+    const { input, preferences } = portraitInput(raw, options, chatId, jobId);
+    const saved = await portraitPreferences(userId);
+    const others = saved.filter((entry) => entry.connectionId !== preferences.connectionId || entry.workflowId !== preferences.workflowId);
+    if (job.cancelled)
+      throw new Error("Generation cancelled.");
+    await spindle.userStorage.setJson(portraitPath, [preferences, ...others], { userId });
+    if (job.cancelled)
+      throw new Error("Generation cancelled.");
+    const result = await spindle.imageGen.generateNative({ ...input, userId });
+    if (job.cancelled)
+      throw new Error("Generation cancelled.");
+    if (!result.generated || !result.imageId || result.mediaType && result.mediaType !== "image") {
+      throw new Error(result.reason || "The workflow returned no saved image. Check the final output node.");
+    }
+    return { imageId: result.imageId };
+  } finally {
+    portraitJobs.delete(userId);
+  }
+}
 async function start(userId, raw, chatId) {
   if (!spindle.permissions.has("image_gen"))
     throw new Error("Grant QuickGen the Image Generation permission in Spindle.");
@@ -363,7 +446,7 @@ async function start(userId, raw, chatId) {
   const previous = await lastJob(userId);
   if ([...insertions.keys()].some((entry) => entry.startsWith(`${userId}:`)))
     throw new Error("Wait for the current chat output to finish.");
-  if (jobs.get(userId)?.status === "running" || jobs.get(userId)?.status === "cancelling")
+  if (portraitJobs.has(userId) || jobs.get(userId)?.status === "running" || jobs.get(userId)?.status === "cancelling")
     throw new Error("QuickGen is already running.");
   const previousImage = previous?.image ? { ...previous.image, chatId: previous.image.chatId ?? previous.chatId } : undefined;
   const job = { id: crypto.randomUUID(), chatId, recipeName: "QuickGen", mode: kind, phase: kind, status: "running", startedAt: Date.now(), image: kind === "video" ? previousImage : undefined };
@@ -381,7 +464,7 @@ async function start(userId, raw, chatId) {
     const connection = options.connections.find((entry) => entry.id === step.connectionId);
     const workflow = workflows(connection).find((entry) => entry.id === step.workflowId);
     const selectedSource = !supportsSourceImage(workflow) ? undefined : step.source === "last" ? previous?.image?.imageId : step.source === "none" ? undefined : step.source;
-    const input = buildInput(step, kind, options, { chatId, jobId: `${job.id}:${kind}`, sourceImageId: selectedSource });
+    const input = buildInput(step, kind, options, { chatId, jobId: drawerAssetId(job), sourceImageId: selectedSource });
     job.recipeName = connection?.name ?? "QuickGen";
     await spindle.userStorage.setJson(LAST_PATH, job, { userId });
     send(userId, { type: "qg_job", job });
@@ -427,6 +510,25 @@ spindle.onFrontendMessage(async (payload, userId) => {
   try {
     let result;
     switch (message.type) {
+      case "qg_portrait_catalog": {
+        if (!spindle.permissions.has("image_gen"))
+          throw new Error("Grant QuickGen the Image Generation permission.");
+        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId) };
+        break;
+      }
+      case "qg_portrait_generate":
+        result = await generatePortrait(userId, message.selection, message.chatId, message.jobId);
+        break;
+      case "qg_portrait_cancel": {
+        const job = portraitJobs.get(userId);
+        if (!job || job.id !== message.jobId) {
+          result = false;
+          break;
+        }
+        job.cancelled = true;
+        result = await spindle.imageGen.cancelNative(job.id, userId);
+        break;
+      }
       case "qg_bootstrap": {
         const available = spindle.permissions.has("image_gen") && supported() ? await catalog(userId) : null;
         const selection = message.pruneMissingWorkflows === true && available ? await withSettings(userId, () => pruneMissingWorkflows(userId)) : await settings(userId);
@@ -492,13 +594,5 @@ spindle.onFrontendMessage(async (payload, userId) => {
   } catch (error) {
     send(userId, { requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
   }
-});
-spindle.on("IMAGE_GEN_PROGRESS", (payload, userId) => {
-  const progress = payload;
-  const job = userId ? jobs.get(userId) : undefined;
-  if (!job || !userId || progress.assetId !== activeIds.get(userId))
-    return;
-  job.progress = { step: progress.step, totalSteps: progress.totalSteps, nodeId: progress.nodeId };
-  send(userId, { type: "qg_job", job });
 });
 spindle.log.info("QuickGen loaded.");
