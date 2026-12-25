@@ -41,8 +41,6 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     }
 
     let modal: ReturnType<typeof ctx.ui.showModal>
-    try { modal = ctx.ui.showModal({ title: 'QuickGen · Portrait — ' + name, width: 680, maxHeight: 820 }) }
-    catch (reason) { reply('error', { error: String(reason) }); return }
     const root = el('div', '', 'qg qg-portrait')
     const form = el('fieldset')
     const status = el('div', 'Loading saved ComfyUI workflows…', 'qg-status')
@@ -54,7 +52,6 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     generate.disabled = true
     actions.append(cancel, generate)
     root.append(form, status, actions)
-    modal.root.append(root)
 
     let jobId: string | undefined
     let loading = true
@@ -80,18 +77,72 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         status.append(bar)
       },
     }
-    active = session
     function stopJob() {
       if (jobId) void request('qg_portrait_cancel', { jobId }).catch(() => {})
       jobId = undefined
     }
-    modal.onDismiss(() => {
-      if (active !== session) return
-      active = undefined
-      stopJob()
-      reply('cancelled')
-    })
+    // Lumiverse fixes backdrop and native close behavior at creation time.
+    // Move the same content to a persistent modal only while a job runs.
+    function mount(running: boolean) {
+      const previous = modal
+      const next = ctx.ui.showModal({
+        title: 'QuickGen · Portrait — ' + name, width: running ? 460 : 680,
+        maxHeight: 820, persistent: running,
+      })
+      modal = next
+      next.onDismiss(() => {
+        if (modal !== next || active !== session) return
+        active = undefined
+        stopJob()
+        reply('cancelled')
+      })
+      next.root.append(root)
+      previous?.dismiss()
+    }
+    try { mount(false) }
+    catch (reason) { reply('error', { error: String(reason) }); return }
+    active = session
     cancel.onclick = session.close
+
+    const close = el('button', '×', 'qg-portrait-close')
+    close.setAttribute('aria-label', 'Close portrait generation')
+    const stop = el('button', 'Cancel generation')
+    const confirm = el('button', 'Cancel generation', 'qg-danger')
+    const resume = el('button', 'Continue generating', 'qg-primary')
+    const question = el('div', '', 'qg-cancel-question')
+    question.setAttribute('role', 'alert')
+    question.append(el('strong', 'Cancel portrait generation?'),
+      el('p', 'Closing this window will request cancellation of the current portrait.'))
+    function showProgress(asking: boolean) {
+      if (!jobId || !current()) return
+      if (asking) {
+        root.replaceChildren(status, question, actions)
+        actions.replaceChildren(confirm, resume)
+        resume.focus()
+      } else {
+        root.replaceChildren(close, status, actions)
+        actions.replaceChildren(stop)
+        stop.focus()
+      }
+    }
+    close.onclick = stop.onclick = () => showProgress(true)
+    resume.onclick = () => showProgress(false)
+    confirm.onclick = () => { if (jobId && current() && root.contains(confirm)) session.close() }
+    root.onkeydown = event => {
+      if (!jobId || !current()) return
+      const asking = root.contains(question)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) showProgress(!asking)
+      } else if (event.key === 'Tab') {
+        // Both progress and confirmation have just two available controls.
+        event.preventDefault()
+        const [first, second] = asking ? [confirm, resume] : [close, stop]
+        if (event.target === first) second.focus()
+        else first.focus()
+      }
+    }
     reply('opened')
     cancel.focus()
 
@@ -180,9 +231,11 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         input.reportValidity()
         return
       }
+      try { mount(true) }
+      catch (reason) { failed(reason); return }
       jobId = uid()
-      form.disabled = generate.disabled = true
       message('Generating portrait…')
+      showProgress(false)
       try {
         const result = await request<{ imageId: string }>('qg_portrait_generate', {
           jobId, chatId, selection: { ...step, prompt: description, composition },
@@ -195,8 +248,12 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       } catch (reason) {
         if (!current()) return
         stopJob()
-        form.disabled = generate.disabled = false
+        actions.replaceChildren(cancel, generate)
+        root.replaceChildren(form, status, actions)
+        // Even if the host cannot restore a dismissible modal, Cancel still works.
+        try { mount(false) } catch { /* Keep the review in the existing modal. */ }
         failed(reason)
+        generate.focus()
       }
     }
     void request<PortraitCatalog>('qg_portrait_catalog').then(result => {

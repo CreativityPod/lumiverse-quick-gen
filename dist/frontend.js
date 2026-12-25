@@ -1,4 +1,4 @@
-// QuickGen 0.2.0 — generated from src/.
+// QuickGen 0.2.1 — generated from src/.
 
 // src/model.ts
 var emptyStep = (kind) => ({
@@ -203,12 +203,6 @@ function portraitDialog(ctx, request, uid) {
       return;
     }
     let modal;
-    try {
-      modal = ctx.ui.showModal({ title: "QuickGen · Portrait — " + name, width: 680, maxHeight: 820 });
-    } catch (reason) {
-      reply("error", { error: String(reason) });
-      return;
-    }
     const root = el("div", "", "qg qg-portrait");
     const form = el("fieldset");
     const status = el("div", "Loading saved ComfyUI workflows…", "qg-status");
@@ -220,7 +214,6 @@ function portraitDialog(ctx, request, uid) {
     generate.disabled = true;
     actions.append(cancel, generate);
     root.append(form, status, actions);
-    modal.root.append(root);
     let jobId;
     let loading = true;
     let data;
@@ -249,20 +242,83 @@ function portraitDialog(ctx, request, uid) {
         status.append(bar);
       }
     };
-    active = session;
     function stopJob() {
       if (jobId)
         request("qg_portrait_cancel", { jobId }).catch(() => {});
       jobId = undefined;
     }
-    modal.onDismiss(() => {
-      if (active !== session)
-        return;
-      active = undefined;
-      stopJob();
-      reply("cancelled");
-    });
+    function mount(running) {
+      const previous = modal;
+      const next = ctx.ui.showModal({
+        title: "QuickGen · Portrait — " + name,
+        width: running ? 460 : 680,
+        maxHeight: 820,
+        persistent: running
+      });
+      modal = next;
+      next.onDismiss(() => {
+        if (modal !== next || active !== session)
+          return;
+        active = undefined;
+        stopJob();
+        reply("cancelled");
+      });
+      next.root.append(root);
+      previous?.dismiss();
+    }
+    try {
+      mount(false);
+    } catch (reason) {
+      reply("error", { error: String(reason) });
+      return;
+    }
+    active = session;
     cancel.onclick = session.close;
+    const close = el("button", "×", "qg-portrait-close");
+    close.setAttribute("aria-label", "Close portrait generation");
+    const stop = el("button", "Cancel generation");
+    const confirm = el("button", "Cancel generation", "qg-danger");
+    const resume = el("button", "Continue generating", "qg-primary");
+    const question = el("div", "", "qg-cancel-question");
+    question.setAttribute("role", "alert");
+    question.append(el("strong", "Cancel portrait generation?"), el("p", "Closing this window will request cancellation of the current portrait."));
+    function showProgress(asking) {
+      if (!jobId || !current())
+        return;
+      if (asking) {
+        root.replaceChildren(status, question, actions);
+        actions.replaceChildren(confirm, resume);
+        resume.focus();
+      } else {
+        root.replaceChildren(close, status, actions);
+        actions.replaceChildren(stop);
+        stop.focus();
+      }
+    }
+    close.onclick = stop.onclick = () => showProgress(true);
+    resume.onclick = () => showProgress(false);
+    confirm.onclick = () => {
+      if (jobId && current() && root.contains(confirm))
+        session.close();
+    };
+    root.onkeydown = (event) => {
+      if (!jobId || !current())
+        return;
+      const asking = root.contains(question);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          showProgress(!asking);
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        const [first, second] = asking ? [confirm, resume] : [close, stop];
+        if (event.target === first)
+          second.focus();
+        else
+          first.focus();
+      }
+    };
     reply("opened");
     cancel.focus();
     function message(text, error = false) {
@@ -366,9 +422,15 @@ function portraitDialog(ctx, request, uid) {
         input.reportValidity();
         return;
       }
+      try {
+        mount(true);
+      } catch (reason) {
+        failed(reason);
+        return;
+      }
       jobId = uid();
-      form.disabled = generate.disabled = true;
       message("Generating portrait…");
+      showProgress(false);
       try {
         const result = await request("qg_portrait_generate", {
           jobId,
@@ -385,8 +447,13 @@ function portraitDialog(ctx, request, uid) {
         if (!current())
           return;
         stopJob();
-        form.disabled = generate.disabled = false;
+        actions.replaceChildren(cancel, generate);
+        root.replaceChildren(form, status, actions);
+        try {
+          mount(false);
+        } catch {}
         failed(reason);
+        generate.focus();
       }
     };
     request("qg_portrait_catalog").then((result) => {
@@ -475,6 +542,10 @@ var styles = `
 .qg-portrait label {min-width:0; overflow-wrap:anywhere}
 .qg-portrait .qg-actions {position:sticky; bottom:0; z-index:1; justify-content:flex-end; padding:12px 0 0; margin:12px 0 0; border-top:1px solid var(--qg-border); background:var(--lumiverse-bg)}
 .qg-portrait .qg-status {overflow-wrap:anywhere}
+.qg-portrait .qg-portrait-close {float:right; font-size:22px; line-height:1; margin:4px 4px 0 8px; border:0; min-width:36px}
+.qg-portrait .qg-portrait-close + .qg-status {margin-top:0; padding-right:52px}
+.qg-portrait .qg-cancel-question {margin-top:16px}
+.qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}
 `;
 

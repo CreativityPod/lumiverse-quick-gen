@@ -1,4 +1,4 @@
-// QuickGen 0.2.0 — generated from src/.
+// QuickGen 0.2.1 — generated from src/.
 
 // src/model.ts
 var emptyStep = (kind) => ({

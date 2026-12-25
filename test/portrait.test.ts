@@ -18,6 +18,7 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
   let receive!: (message: any) => void
   let progress!: (event: any, userId: string) => void
   let finish!: () => void
+  let fail!: () => void
   const config = {
     workflow_api_json: { '1': { class_type: 'CLIPTextEncode', inputs: { text: '' } }, '2': { class_type: 'Sampler', inputs: { steps: 20 } } },
     field_mappings: [{ nodeId: '1', fieldName: 'text', mappedAs: 'positive_prompt' }, { nodeId: '2', fieldName: 'steps', mappedAs: 'custom' }],
@@ -43,7 +44,10 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
       cancelNative: async (job: string) => { cancelled.push(job); return true },
       generateNative: async (input: any) => {
         calls.push(input)
-        await new Promise<void>(resolve => { finish = resolve })
+        await new Promise<void>((resolve, reject) => {
+          finish = resolve
+          fail = () => reject(new Error('Generation failed'))
+        })
         return { generated: true, imageId: 'output', mediaType: 'image' }
       },
     },
@@ -58,11 +62,13 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     ui: {
       registerDrawerTab: () => ({ root: drawer, setBadge() {}, destroy() {} }),
       registerInputBarAction: () => ({ onClick: () => () => {}, destroy() {} }),
-      showModal() {
+      showModal({ persistent }: { persistent: boolean }) {
         const root = document.createElement('article')
         document.body.append(root)
         let close: () => void
-        return { root, onDismiss(callback: () => void) { close = callback }, dismiss() { root.remove(); close() } }
+        const dismiss = () => { if (root.isConnected) { root.remove(); close() } }
+        if (!persistent) root.onclick = event => { if (event.target === root) dismiss() }
+        return { root, onDismiss(callback: () => void) { close = callback }, dismiss }
       },
     },
     dom: { addStyle: () => () => {} },
@@ -117,6 +123,19 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     expect(calls[0].source_image_id).toBeUndefined()
     progress({ assetId: calls[0].clientJobId, step: 4, totalSteps: 12 }, 'alice')
     expect(document.querySelector<HTMLProgressElement>('article progress')?.value).toBe(4)
+    expect(document.querySelectorAll('article')).toHaveLength(1)
+    document.querySelector('article')!.click()
+    button('×').click()
+    expect(document.activeElement).toBe(button('Continue generating'))
+    progress({ assetId: calls[0].clientJobId, step: 5, totalSteps: 12 }, 'alice')
+    expect(document.querySelector<HTMLProgressElement>('article progress')?.value).toBe(5)
+    button('Continue generating').click()
+    expect(button('×')).toBeDefined()
+    expect(calls).toHaveLength(1)
+    button('Cancel generation').click()
+    expect(document.querySelector('article')?.textContent).toContain('Cancel portrait generation?')
+    expect(cancelled).toHaveLength(0)
+    // A completed image takes precedence over an unanswered confirmation.
     finish()
     await Bun.sleep(1)
     expect(results.at(-1)).toMatchObject({ requestId: 'Ada', status: 'selected', imageId: 'output', editedPrompt: 'Hazel eyes' })
@@ -132,12 +151,37 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     button('Generate image').click()
     await Bun.sleep(1)
     expect(calls[1].parameters.comfyui_field_values.negative_prompt).toBe('')
-    chatId = 'other'
-    emit('CHAT_SWITCHED', {})
+    button('Cancel generation').click()
+    expect(cancelled).toHaveLength(0)
+    button('Cancel generation').click()
+    expect(document.querySelector('article')).toBeNull()
     expect(cancelled).toEqual([calls[1].clientJobId])
     finish()
     await Bun.sleep(1)
     expect(results.map(r => r.status)).toEqual(['opened', 'selected', 'opened', 'cancelled'])
+    await open('Sam', 'Freckles')
+    button('Generate image').click()
+    await Bun.sleep(1)
+    button('×').click()
+    chatId = 'other'
+    emit('CHAT_SWITCHED', {})
+    expect(cancelled).toEqual([calls[1].clientJobId, calls[2].clientJobId])
+    expect(document.querySelector('article')).toBeNull()
+    finish()
+    await Bun.sleep(1)
+    expect(results.at(-1)).toMatchObject({ requestId: 'Sam', status: 'cancelled' })
+
+    await open('Lee', 'Red hair')
+    button('Generate image').click()
+    await Bun.sleep(1)
+    button('×').click()
+    fail()
+    await Bun.sleep(1)
+    expect(positive().value).toBe('Red hair')
+    expect(button('Generate image').disabled).toBe(false)
+    expect(document.querySelector('article')?.textContent).toContain('Generation failed')
+    document.querySelector('article')!.click()
+    expect(results.at(-1)).toMatchObject({ requestId: 'Lee', status: 'cancelled' })
   } finally { teardown(); dom.window.close() }
 })
 

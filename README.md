@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.2.0
+**Current version:** 0.2.1
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -42,7 +42,11 @@ In Story Continuity Engine 1.11.0 or later, open **Manage Living Cast** and choo
 
 **Generate image** runs one native image job and returns the Lumiverse image to SCE for cropping. The dialog remembers the last portrait workflow and saves composition, negative prompt, fields and run options per workflow when you generate. Each new character starts with their own description. Portraits leave your drawer settings, previous result and chat messages alone. The drawer and dialog can run one job at a time per account.
 
+During portrait generation, outside clicks are ignored. Select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
+
 ## Version history
+
+- **0.2.1** — Protected portrait generation from accidental dismissal and added cancellation confirmation.
 
 - **0.2.0** — Added the optional Living Cast portrait review dialog with shared ComfyUI controls.
 
