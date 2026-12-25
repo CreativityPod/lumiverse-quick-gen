@@ -1,5 +1,5 @@
 import type { Host } from './host-types'
-import { portraitInput, type PortraitSettings, buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
+import { drawerAssetId, portraitInput, type PortraitSettings, buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
 declare const spindle: Host
 
 const portraitJobs = new Map<string, { id: string; cancelled: boolean }>()
@@ -224,7 +224,7 @@ async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job
     const connection = options.connections.find((entry) => entry.id === step.connectionId)
     const workflow = workflows(connection).find((entry) => entry.id === step.workflowId)
     const selectedSource = !supportsSourceImage(workflow) ? undefined : step.source === 'last' ? previous?.image?.imageId : step.source === 'none' ? undefined : step.source
-    const input = buildInput(step, kind, options, { chatId, jobId: `${job.id}:${kind}`, sourceImageId: selectedSource })
+    const input = buildInput(step, kind, options, { chatId, jobId: drawerAssetId(job), sourceImageId: selectedSource })
     job.recipeName = connection?.name ?? 'QuickGen'
     await spindle.userStorage.setJson(LAST_PATH, job, { userId })
     send(userId, { type: 'qg_job', job })
@@ -334,17 +334,5 @@ spindle.onFrontendMessage(async (payload, userId) => {
   } catch (error) {
     send(userId, { requestId: message.requestId, ok: false, error: error instanceof Error ? error.message : String(error) })
   }
-})
-spindle.on('IMAGE_GEN_PROGRESS', (payload, userId) => {
-  const progress = payload as { assetId?: string; step?: number; totalSteps?: number; nodeId?: string }
-  if (userId && progress.assetId && portraitJobs.get(userId)?.id === progress.assetId) {
-    const { assetId, step, totalSteps, nodeId } = progress
-    send(userId, { type: 'qg_portrait_progress', progress: { assetId, step, totalSteps, nodeId } })
-    return
-  }
-  const job = userId ? jobs.get(userId) : undefined
-  if (!job || !userId || progress.assetId !== activeIds.get(userId)) return
-  job.progress = { step: progress.step, totalSteps: progress.totalSteps, nodeId: progress.nodeId }
-  send(userId, { type: 'qg_job', job })
 })
 spindle.log.info('QuickGen loaded.')

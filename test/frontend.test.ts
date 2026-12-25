@@ -173,7 +173,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
   expect(root.querySelector('script')).toBeNull()
 })
 
-test.each(['image', 'video'] as const)('starting %s clears old prompts until the current result completes', async (kind) => {
+test.each(['image', 'video'] as const)('%s progress uses the frontend stream, stays scoped to the active job and hides old prompts', async (kind) => {
   dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost' })
   Object.assign(globalThis, { document: dom.window.document, HTMLElement: dom.window.HTMLElement, HTMLVideoElement: dom.window.HTMLVideoElement })
   const root = document.getElementById('root')!
@@ -184,18 +184,28 @@ test.each(['image', 'video'] as const)('starting %s clears old prompts until the
   }
   const running: Job = { id: 'new', chatId: 'chat', mode: kind, phase: kind, status: 'running', recipeName: 'Comfy', startedAt: 2, image: kind === 'video' ? old.image : undefined }
   let onMessage: (message: unknown) => void = () => {}
+  let activeChat = 'chat'
+  const handlers = new Map<string, (data: unknown) => void>()
+  const progress = (data: object) => handlers.get('IMAGE_GEN_PROGRESS')?.({ assetId: 'new:' + kind, chatId: 'chat', ...data })
   let releaseSave: () => void = () => {}
   const ctx = {
     ui: { registerDrawerTab: () => ({ root, setBadge: () => {}, activate: () => {}, destroy: () => {} }), registerInputBarAction: () => ({ onClick: () => () => {}, destroy: () => {} }) },
-    dom: { addStyle: () => () => {} }, events: { on: () => () => {} },
-    getActiveChat: () => ({ chatId: 'chat', characterId: 'char' }),
+    dom: { addStyle: () => () => {} }, events: {
+      on(name: string, handler: (data: unknown) => void) {
+        handlers.set(name, handler)
+        return () => handlers.delete(name)
+      },
+    },
+    getActiveChat: () => ({ chatId: activeChat, characterId: 'char' }),
     onBackendMessage: (callback: typeof onMessage) => { onMessage = callback; return () => {} },
     sendToBackend: (request: any) => {
       if (request.type === 'qg_save') { releaseSave = () => onMessage({ requestId: request.requestId, ok: true, result: request.selection }); return }
       queueMicrotask(() => {
         if (request.type === 'qg_start') {
-          // The progress update can arrive before a stale start-response snapshot.
-          onMessage({ type: 'qg_job', job: { ...running, progress: { step: 1, totalSteps: 20 } } })
+          // Progress can reach the frontend before the start acknowledgement.
+          onMessage({ type: 'qg_job', job: running })
+          progress({ nodeId: '7' })
+          progress({ step: 1, totalSteps: 20 })
           onMessage({ requestId: request.requestId, ok: true, result: running })
         } else onMessage({ requestId: request.requestId, ok: true, result: { supported: true, settings, assets: [], job: old,
           catalog: { activeId: null, activeConnectionId: null, presets: [], connections: [{ id: 'conn', name: 'Comfy', provider: 'comfyui', metadata: {} }] } } })
@@ -210,14 +220,40 @@ test.each(['image', 'video'] as const)('starting %s clears old prompts until the
   expect(root.textContent).not.toContain('old image prompt')
   expect(root.textContent).not.toContain('old video prompt')
   expect(root.querySelector('.qg-results details')).toBeNull()
+  expect(root.querySelector('progress')?.hasAttribute('value')).toBe(false)
+  expect(handlers.has('IMAGE_GEN_PROGRESS')).toBe(false)
   releaseSave(); await Bun.sleep(1)
-  expect(root.querySelector('progress')?.value).toBe(1)
+  const bar = root.querySelector('progress')!
+  expect(bar.value).toBe(1)
+  expect(bar.max).toBe(20)
+  expect(root.textContent).toContain('Node 7 · Step 1/20')
+  progress({ assetId: 'other:' + kind, step: 6, totalSteps: 20 })
+  progress({ chatId: 'other', step: 7, totalSteps: 20 })
+  progress({ preview: 'unused' })
+  expect(bar.value).toBe(1)
   expect(root.querySelector('.qg-results details')).toBeNull()
   expect(root.querySelector(kind === 'image' ? 'img' : 'video')).toBeNull()
-  onMessage({ type: 'qg_job', job: { ...running, progress: { step: 2, totalSteps: 20 } } })
+  progress({ step: 2, totalSteps: 20 })
+  expect(bar.value).toBe(2)
+  onMessage({ type: 'qg_job', job: { ...running } })
+  expect(root.querySelector('progress')).toBe(bar)
+  expect(bar.value).toBe(2)
+  const late = handlers.get('IMAGE_GEN_PROGRESS')!
+  activeChat = 'other'
+  handlers.get('CHAT_SWITCHED')!({})
+  expect(handlers.has('IMAGE_GEN_PROGRESS')).toBe(false)
+  expect(root.textContent).not.toContain('Step 2/20')
+  activeChat = 'chat'
+  handlers.get('CHAT_SWITCHED')!({})
+  late({ assetId: 'new:' + kind, chatId: 'chat', step: 15, totalSteps: 20 })
+  expect(bar.hasAttribute('value')).toBe(false)
+  progress({ step: 4, totalSteps: 20 })
+  expect(bar.value).toBe(4)
   expect(root.querySelector('.qg-results details')).toBeNull()
   const result = { imageId: 'new-result', mediaType: kind, mimeType: `${kind}/${kind === 'image' ? 'png' : 'mp4'}`, mediaUrl: '/new-result', prompt: `latest ${kind} prompt` }
   onMessage({ type: 'qg_job', job: { ...running, status: 'complete', [kind]: result } })
+  expect(handlers.has('IMAGE_GEN_PROGRESS')).toBe(false)
+  expect(root.querySelector('progress')).toBeNull()
   expect(root.querySelector(kind === 'image' ? 'img' : 'video')!.closest('figure')!.textContent).toContain(result.prompt)
 })
 

@@ -1,6 +1,7 @@
-// QuickGen 0.2.1 — generated from src/.
+// QuickGen 0.2.2 — generated from src/.
 
 // src/model.ts
+var drawerAssetId = (job) => job.id + ":" + job.phase;
 var emptyStep = (kind) => ({
   connectionId: "",
   workflowId: "",
@@ -174,6 +175,54 @@ function runOptions(advanced, step, kind, workflow, changed) {
   advanced.append(control("Generation timeout · seconds", timeout));
 }
 
+// src/progress.ts
+function generationProgress(ctx) {
+  const label = el("div");
+  const bar = el("progress");
+  bar.setAttribute("aria-label", "Generation progress");
+  let active;
+  let unsubscribe;
+  function clear() {
+    active = undefined;
+    unsubscribe?.();
+    unsubscribe = undefined;
+    label.remove();
+    bar.remove();
+    label.textContent = "";
+    bar.removeAttribute("value");
+    bar.removeAttribute("max");
+  }
+  function show(parent, assetId, chatId) {
+    if (active?.assetId !== assetId || active?.chatId !== chatId) {
+      clear();
+      if (assetId && chatId) {
+        const job = { assetId, chatId };
+        active = job;
+        let node = "";
+        let steps = "";
+        unsubscribe = ctx.events.on("IMAGE_GEN_PROGRESS", (payload) => {
+          const event = payload;
+          if (active !== job || event?.assetId !== assetId || event.chatId !== chatId)
+            return;
+          const { nodeId, step, totalSteps } = event;
+          if (typeof nodeId === "string" && nodeId)
+            node = "Node " + nodeId;
+          if (typeof totalSteps === "number" && Number.isFinite(totalSteps) && totalSteps > 0 && typeof step === "number" && Number.isFinite(step)) {
+            bar.max = totalSteps;
+            bar.value = Math.min(totalSteps, Math.max(0, step));
+            steps = "Step " + bar.value + "/" + bar.max;
+          }
+          const text = [node, steps].filter(Boolean).join(" · ");
+          if (label.textContent !== text)
+            label.textContent = text;
+        });
+      }
+    }
+    parent.append(label, bar);
+  }
+  return { show, clear };
+}
+
 // src/portrait.ts
 var channel = "quick_gen:portrait:";
 var requester = "story_continuity_engine";
@@ -223,26 +272,10 @@ function portraitDialog(ctx, request, uid) {
     const drafts = new Map;
     const key = (value) => JSON.stringify([value.connectionId, value.workflowId]);
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId;
-    const session = {
-      id: requestId,
-      chatId,
-      close: () => modal.dismiss(),
-      progress(event) {
-        if (!jobId || event.assetId !== jobId)
-          return;
-        status.textContent = "Generating portrait…";
-        if (event.nodeId)
-          status.append(" Node " + event.nodeId);
-        const bar = el("progress");
-        if (event.totalSteps) {
-          bar.max = event.totalSteps;
-          bar.value = event.step ?? 0;
-          status.append(" · " + bar.value + "/" + bar.max);
-        }
-        status.append(bar);
-      }
-    };
+    const session = { id: requestId, chatId, close: () => modal.dismiss() };
+    const progress = generationProgress(ctx);
     function stopJob() {
+      progress.clear();
       if (jobId)
         request("qg_portrait_cancel", { jobId }).catch(() => {});
       jobId = undefined;
@@ -432,6 +465,7 @@ function portraitDialog(ctx, request, uid) {
       message("Generating portrait…");
       showProgress(false);
       try {
+        progress.show(status, jobId, chatId);
         const result = await request("qg_portrait_generate", {
           jobId,
           chatId,
@@ -439,6 +473,7 @@ function portraitDialog(ctx, request, uid) {
         }, (step.timeoutSeconds + 60) * 1000);
         if (!current())
           return;
+        progress.clear();
         jobId = undefined;
         active = undefined;
         modal.dismiss();
@@ -483,9 +518,6 @@ function portraitDialog(ctx, request, uid) {
     ready(supported, permitted) {
       availability = !supported || !ctx.ui.showModal ? "unsupported" : !permitted ? "permission" : "";
       announce();
-    },
-    progress(event) {
-      active?.progress(event);
     },
     chatChanged() {
       if (active && active.chatId !== ctx.getActiveChat().chatId)
@@ -596,14 +628,10 @@ function setup(ctx) {
       }
     });
   }
+  const progress = generationProgress(ctx);
   const portraits = portraitDialog(ctx, request, uid);
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload;
-    if (message.type === "qg_portrait_progress") {
-      if (message.progress)
-        portraits.progress(message.progress);
-      return;
-    }
     if (message.requestId) {
       const callback = pending.get(message.requestId);
       if (callback) {
@@ -964,7 +992,8 @@ function setup(ctx) {
       return;
     statusRoot.replaceChildren();
     const job = state?.job;
-    const busy = starting || job?.status === "running" || job?.status === "cancelling";
+    const running = job?.status === "running" || job?.status === "cancelling";
+    const busy = starting || running;
     const chatId = ctx.getActiveChat().chatId;
     tab.setBadge(busy ? "…" : null);
     const actions = el("div", "", "qg-actions");
@@ -983,21 +1012,18 @@ function setup(ctx) {
         await request("qg_cancel");
       }, "qg-danger"));
     statusRoot.append(actions);
-    const text = error || job?.error || (job ? `${job.recipeName} · ${job.status === "running" ? `Generating ${job.phase}` : job.status}` : "Choose a workflow and Main Preset, then generate.");
-    const status = el("div", text, "qg-status");
-    status.setAttribute("role", error || job?.error ? "alert" : "status");
+    const preparing = starting && !running;
+    const failure = !preparing && (error || job?.error);
+    const description = job ? `${job.recipeName} · ${job.status === "running" ? `Generating ${job.phase}` : job.status}` : "Choose a workflow and Main Preset, then generate.";
+    const status = el("div", preparing ? "Preparing generation…" : failure || description, "qg-status");
+    status.setAttribute("role", failure ? "alert" : "status");
     status.setAttribute("aria-live", "polite");
-    if (busy && job?.progress) {
-      const { step, totalSteps, nodeId } = job.progress;
-      if (nodeId)
-        status.append(el("div", `Node ${nodeId}${totalSteps ? ` · ${step || 0}/${totalSteps}` : ""}`));
-      const progress = el("progress");
-      if (totalSteps) {
-        progress.max = totalSteps;
-        progress.value = step || 0;
-      }
-      status.append(progress);
-    }
+    if (running && job.chatId === chatId)
+      progress.show(status, drawerAssetId(job), job.chatId);
+    else if (busy)
+      progress.show(status);
+    else
+      progress.clear();
     statusRoot.append(status);
     if (job?.chatId && job.chatId !== ctx.getActiveChat().chatId)
       statusRoot.append(el("p", "These results belong to the chat where the job was started."));
@@ -1151,6 +1177,7 @@ function setup(ctx) {
   });
   return () => {
     disposed = true;
+    progress.clear();
     portraits.destroy();
     cancelPicker();
     clearTimeout(saveTimer);

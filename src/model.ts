@@ -25,9 +25,11 @@ export interface Result { imageId: string; mediaUrl: string; mediaType: MediaKin
 export interface Job {
   id: string; chatId: string; attachToMessageId?: string; recipeName: string; mode: MediaKind | 'sequence'
   phase: 'image' | 'video'; status: 'running' | 'cancelling' | 'cancelled' | 'complete' | 'failed'
-  progress?: { step?: number; totalSteps?: number; nodeId?: string }
   image?: Result; video?: Result; error?: string; startedAt: number
 }
+// Lumiverse uses clientJobId as the assetId of each native progress event.
+export const drawerAssetId = (job: Pick<Job, 'id' | 'phase'>) => job.id + ':' + job.phase
+
 export interface FieldControl { key: string; semantic: string; label: string; value: Scalar; options: string[]; inputImage: boolean; imageChoice: boolean }
 export const emptyStep = (kind: MediaKind): Step => ({
   connectionId: '', workflowId: '', presetId: '', prompt: '', negativePrompt: '', fields: {},

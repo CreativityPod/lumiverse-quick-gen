@@ -16,7 +16,8 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
   }
   let send!: (request: any, userId: string) => Promise<void>
   let receive!: (message: any) => void
-  let progress!: (event: any, userId: string) => void
+  const progress = (data: object) => emit('IMAGE_GEN_PROGRESS', { assetId: calls.at(-1).clientJobId, chatId: 'chat', ...data })
+  const bar = () => document.querySelector<HTMLProgressElement>('article progress')
   let finish!: () => void
   let fail!: () => void
   const config = {
@@ -53,7 +54,7 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     },
     onFrontendMessage(callback: typeof send) { send = callback },
     sendToFrontend(message: any) { receive(structuredClone(message)) },
-    on(name: string, callback: typeof progress) { if (name === 'IMAGE_GEN_PROGRESS') progress = callback },
+    on(name: string) { if (name === 'IMAGE_GEN_PROGRESS') throw new Error('Backend event unavailable') },
     log: { info() {} },
   }
   await import(`../src/backend.ts?portrait=${crypto.randomUUID()}`)
@@ -121,14 +122,21 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     })
     expect(calls[0].promptPresetId).toBeUndefined()
     expect(calls[0].source_image_id).toBeUndefined()
-    progress({ assetId: calls[0].clientJobId, step: 4, totalSteps: 12 }, 'alice')
-    expect(document.querySelector<HTMLProgressElement>('article progress')?.value).toBe(4)
+    expect(bar()?.hasAttribute('value')).toBe(false)
+    progress({ step: 1, totalSteps: 12, chatId: 'other' })
+    progress({ step: 2, totalSteps: 12, assetId: 'other' })
+    expect(bar()?.hasAttribute('value')).toBe(false)
+    progress({ nodeId: '2' })
+    progress({ step: 4, totalSteps: 12 })
+    expect(bar()?.value).toBe(4)
+    expect(document.querySelector('article')?.textContent).toContain('Node 2 · Step 4/12')
+    expect(drawer.querySelector('progress')).toBeNull()
     expect(document.querySelectorAll('article')).toHaveLength(1)
     document.querySelector('article')!.click()
     button('×').click()
     expect(document.activeElement).toBe(button('Continue generating'))
-    progress({ assetId: calls[0].clientJobId, step: 5, totalSteps: 12 }, 'alice')
-    expect(document.querySelector<HTMLProgressElement>('article progress')?.value).toBe(5)
+    progress({ step: 5, totalSteps: 12 })
+    expect(bar()?.value).toBe(5)
     button('Continue generating').click()
     expect(button('×')).toBeDefined()
     expect(calls).toHaveLength(1)
@@ -140,6 +148,7 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     await Bun.sleep(1)
     expect(results.at(-1)).toMatchObject({ requestId: 'Ada', status: 'selected', imageId: 'output', editedPrompt: 'Hazel eyes' })
     expect(document.querySelector('article')).toBeNull()
+    expect(events.get('IMAGE_GEN_PROGRESS')?.size).toBe(0)
     expect(storage.get('selection.json')).toEqual(selection)
     expect(storage.has('last-job.json')).toBe(false)
     expect(JSON.stringify(storage.get('portrait-workflows.json'))).not.toContain('Hazel eyes')
@@ -150,11 +159,15 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     edit(document.querySelectorAll<HTMLTextAreaElement>('article textarea')[2]!, '')
     button('Generate image').click()
     await Bun.sleep(1)
+    expect(events.get('IMAGE_GEN_PROGRESS')?.size).toBe(1)
+    progress({ assetId: calls[0].clientJobId, step: 8, totalSteps: 12 })
+    expect(bar()?.hasAttribute('value')).toBe(false)
     expect(calls[1].parameters.comfyui_field_values.negative_prompt).toBe('')
     button('Cancel generation').click()
     expect(cancelled).toHaveLength(0)
     button('Cancel generation').click()
     expect(document.querySelector('article')).toBeNull()
+    expect(events.get('IMAGE_GEN_PROGRESS')?.size).toBe(0)
     expect(cancelled).toEqual([calls[1].clientJobId])
     finish()
     await Bun.sleep(1)
@@ -167,6 +180,7 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     emit('CHAT_SWITCHED', {})
     expect(cancelled).toEqual([calls[1].clientJobId, calls[2].clientJobId])
     expect(document.querySelector('article')).toBeNull()
+    expect(events.get('IMAGE_GEN_PROGRESS')?.size).toBe(0)
     finish()
     await Bun.sleep(1)
     expect(results.at(-1)).toMatchObject({ requestId: 'Sam', status: 'cancelled' })
@@ -177,6 +191,8 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     button('×').click()
     fail()
     await Bun.sleep(1)
+    expect(events.get('IMAGE_GEN_PROGRESS')?.size).toBe(0)
+    expect(bar()).toBeNull()
     expect(positive().value).toBe('Red hair')
     expect(button('Generate image').disabled).toBe(false)
     expect(document.querySelector('article')?.textContent).toContain('Generation failed')

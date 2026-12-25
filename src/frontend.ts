@@ -1,7 +1,8 @@
-import { portraitDialog, type PortraitProgress } from './portrait'
+import { portraitDialog } from './portrait'
+import { generationProgress } from './progress'
 import { control, defaultSelection, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
-import { inputImageValues, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type MediaKind, type OutputTarget, type Settings, type Step } from './model'
+import { drawerAssetId, inputImageValues, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type MediaKind, type OutputTarget, type Settings, type Step } from './model'
 import { styles } from './styles'
 interface Bootstrap { supported: boolean; settings: Settings; catalog: Catalog | null; assets: Asset[]; selectedSource?: Asset | null; job: Job | null }
 type WorkflowKey = Pick<Step, 'connectionId' | 'workflowId'>
@@ -45,13 +46,10 @@ export function setup(ctx: SpindleFrontendContext) {
       catch (reason) { clearTimeout(timer); pending.delete(requestId); reject(reason) }
     })
   }
+  const progress = generationProgress(ctx)
   const portraits = portraitDialog(ctx, request, uid)
   const offBackend = ctx.onBackendMessage((payload) => {
-    const message = payload as { type?: string; job?: Job; progress?: PortraitProgress; requestId?: string; ok?: boolean; result?: unknown; error?: string }
-    if (message.type === 'qg_portrait_progress') {
-      if (message.progress) portraits.progress(message.progress)
-      return
-    }
+    const message = payload as { type?: string; job?: Job; requestId?: string; ok?: boolean; result?: unknown; error?: string }
     if (message.requestId) {
       const callback = pending.get(message.requestId)
       if (callback) {
@@ -286,7 +284,7 @@ export function setup(ctx: SpindleFrontendContext) {
       if (!activeChatId) return
       if (activeChatId !== chatId) throw new Error('The active chat changed. Generate again in the chat you want to use.')
       const started = await request<Job>('qg_start', { selection: clone(draft), chatId })
-      // A progress update can arrive before the start response.
+      // A newer job status can arrive before the start response.
       if (state.job?.id !== started.id) state.job = started
     } finally { starting = false; renderStatus() }
   }
@@ -309,7 +307,8 @@ export function setup(ctx: SpindleFrontendContext) {
     if (!statusRoot || disposed) return
     statusRoot.replaceChildren()
     const job = state?.job
-    const busy = starting || job?.status === 'running' || job?.status === 'cancelling'
+    const running = job?.status === 'running' || job?.status === 'cancelling'
+    const busy = starting || running
     const chatId = ctx.getActiveChat().chatId
     tab.setBadge(busy ? '…' : null)
     const actions = el('div', '', 'qg-actions')
@@ -325,17 +324,16 @@ export function setup(ctx: SpindleFrontendContext) {
     }
     if (busy && !starting) actions.append(button('Cancel', async () => { await request('qg_cancel') }, 'qg-danger'))
     statusRoot.append(actions)
-    const text = error || job?.error || (job ? `${job.recipeName} · ${job.status === 'running' ? `Generating ${job.phase}` : job.status}` : 'Choose a workflow and Main Preset, then generate.')
-    const status = el('div', text, 'qg-status')
-    status.setAttribute('role', error || job?.error ? 'alert' : 'status')
+    const preparing = starting && !running
+    const failure = !preparing && (error || job?.error)
+    const description = job ? `${job.recipeName} · ${job.status === 'running' ? `Generating ${job.phase}` : job.status}`
+      : 'Choose a workflow and Main Preset, then generate.'
+    const status = el('div', preparing ? 'Preparing generation…' : failure || description, 'qg-status')
+    status.setAttribute('role', failure ? 'alert' : 'status')
     status.setAttribute('aria-live', 'polite')
-    if (busy && job?.progress) {
-      const { step, totalSteps, nodeId } = job.progress
-      if (nodeId) status.append(el('div', `Node ${nodeId}${totalSteps ? ` · ${step || 0}/${totalSteps}` : ''}`))
-      const progress = el('progress')
-      if (totalSteps) { progress.max = totalSteps; progress.value = step || 0 }
-      status.append(progress)
-    }
+    if (running && job.chatId === chatId) progress.show(status, drawerAssetId(job), job.chatId)
+    else if (busy) progress.show(status)
+    else progress.clear()
     statusRoot.append(status)
     if (job?.chatId && job.chatId !== ctx.getActiveChat().chatId) statusRoot.append(el('p', 'These results belong to the chat where the job was started.'))
     const results = el('div', '', 'qg-results')
@@ -438,6 +436,7 @@ export function setup(ctx: SpindleFrontendContext) {
   void refresh().catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); render() })
   return () => {
     disposed = true
+    progress.clear()
     portraits.destroy()
     cancelPicker()
     clearTimeout(saveTimer)

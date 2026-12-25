@@ -1,3 +1,4 @@
+import { generationProgress } from './progress'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, defaultSelection, el, runOptions, workflowFields, workflowSelectors } from './controls'
 import { emptyStep, portraitComposition, portraitNegative, workflows, type PortraitCatalog, type Step } from './model'
@@ -14,10 +15,9 @@ interface PortraitRequest {
   editedPrompt?: string
 }
 type Request = <T>(type: string, payload?: Record<string, unknown>, timeout?: number) => Promise<T>
-export type PortraitProgress = { assetId: string; nodeId?: string; step?: number; totalSteps?: number }
 
 export function portraitDialog(ctx: SpindleFrontendContext, request: Request, uid: () => string) {
-  let active: { id: string; chatId: string; close: () => void; progress: (event: PortraitProgress) => void } | undefined
+  let active: { id: string; chatId: string; close: () => void } | undefined
   let disposed = false
   let availability = 'loading'
 
@@ -62,22 +62,10 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     const drafts = new Map<string, { step: Step; composition: string }>()
     const key = (value: Step) => JSON.stringify([value.connectionId, value.workflowId])
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId
-    const session = {
-      id: requestId, chatId, close: () => modal.dismiss(),
-      progress(event: PortraitProgress) {
-        if (!jobId || event.assetId !== jobId) return
-        status.textContent = 'Generating portrait…'
-        if (event.nodeId) status.append(' Node ' + event.nodeId)
-        const bar = el('progress')
-        if (event.totalSteps) {
-          bar.max = event.totalSteps
-          bar.value = event.step ?? 0
-          status.append(' · ' + bar.value + '/' + bar.max)
-        }
-        status.append(bar)
-      },
-    }
+    const session = { id: requestId, chatId, close: () => modal.dismiss() }
+    const progress = generationProgress(ctx)
     function stopJob() {
+      progress.clear()
       if (jobId) void request('qg_portrait_cancel', { jobId }).catch(() => {})
       jobId = undefined
     }
@@ -237,10 +225,12 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       message('Generating portrait…')
       showProgress(false)
       try {
+        progress.show(status, jobId, chatId)
         const result = await request<{ imageId: string }>('qg_portrait_generate', {
           jobId, chatId, selection: { ...step, prompt: description, composition },
         }, (step.timeoutSeconds + 60) * 1000)
         if (!current()) return
+        progress.clear()
         jobId = undefined
         active = undefined
         modal.dismiss()
@@ -282,7 +272,6 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       availability = !supported || !ctx.ui.showModal ? 'unsupported' : !permitted ? 'permission' : ''
       announce()
     },
-    progress(event: PortraitProgress) { active?.progress(event) },
     chatChanged() { if (active && active.chatId !== ctx.getActiveChat().chatId) active.close() },
     destroy() {
       disposed = true

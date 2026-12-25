@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.2.1
+**Current version:** 0.2.2
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -24,7 +24,7 @@ To update QuickGen, replace the installed extension files with the latest versio
 - **Image Browser integration:** Select **Image Browser** to browse generated images and uploads, search the full library, and choose one source image. Select **Use image** to confirm or **Cancel** to keep the current source. Image Browser v0.1.9 or later must be enabled with its **Images** permission; otherwise, the button is disabled.
 - **Find the current source:** Reopen **Image Browser** to reveal your selected source on its current page. Uploaded images open in Non-generated. With no specific source image, or if the selected image is unavailable, the picker starts on Generated page 1.
 - **Chat output:** Preview a result, insert it as a new chat message, or attach it to the last message. Unposted image previews can also be added to chat afterward. For videos, select the chat output before generating.
-- **Progress and cancellation:** Follow generation progress, cancel an active run, and open completed images or videos.
+- **Progress and cancellation:** The drawer and portrait dialog show a progress bar as soon as generation starts. It animates while waiting for step counts and shows the current node and sampling steps when available. Step counts apply to the current sampling stage. You can cancel an active run and open completed images or videos.
 - **Result status:** See whether a result has been inserted or attached. Unavailable media displays an explanatory message. Prompt details are hidden during generation and when the corresponding result is unavailable.
 
 ### Generate a result
@@ -45,6 +45,8 @@ In Story Continuity Engine 1.11.0 or later, open **Manage Living Cast** and choo
 During portrait generation, outside clicks are ignored. Select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
 
 ## Version history
+
+- **0.2.2** — Restored drawer and portrait progress on Lumiverse builds that restrict backend event subscriptions. Both views use the frontend progress event for the active job and chat.
 
 - **0.2.1** — Protected portrait generation from accidental dismissal and added cancellation confirmation.
 
