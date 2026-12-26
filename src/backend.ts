@@ -181,6 +181,7 @@ async function generatePortrait(userId: string, raw: unknown, chatId: unknown, j
   try {
     const options = await catalog(userId)
     const { input, preferences } = portraitInput(raw, options, chatId, jobId)
+    if (input.source_image_id) await sourceImage(input.source_image_id, userId)
     const saved = await portraitPreferences(userId)
     const others = saved.filter(entry => entry.connectionId !== preferences.connectionId || entry.workflowId !== preferences.workflowId)
     if (job.cancelled) throw new Error('Generation cancelled.')
@@ -268,7 +269,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
     switch (message.type) {
       case 'qg_portrait_catalog': {
         if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
-        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId) }
+        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId), canReadImages: spindle.permissions.has('images') }
         break
       }
       case 'qg_portrait_generate':

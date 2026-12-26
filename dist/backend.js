@@ -1,4 +1,4 @@
-// QuickGen 0.2.2 — generated from src/.
+// QuickGen 0.3.0 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -165,7 +165,7 @@ function portraitInput(raw, catalog, chatId, jobId) {
   const { step } = normalizeSettings({ kind: "image", step: raw });
   const composition = raw?.composition;
   if (typeof composition !== "string" || !step.prompt.trim())
-    throw new Error("Enter a physical description for this portrait.");
+    throw new Error("Enter a positive prompt for this portrait.");
   if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join(`
 `))) {
     throw new Error("Replace macros with plain text before generating a portrait.");
@@ -173,6 +173,10 @@ function portraitInput(raw, catalog, chatId, jobId) {
   const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step;
   const connection = catalog.connections.find((c) => c.id === connectionId);
   const workflow = workflows(connection).find((w) => w.id === workflowId);
+  const sourceImageId = step.source === "none" ? undefined : step.source;
+  if (sourceImageId !== undefined && (!sourceImageId || sourceImageId === "last" || !supportsSourceImage(workflow))) {
+    throw new Error("Choose a workflow with a mapped initial image and select a valid reference.");
+  }
   const negativePrompt = workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt") ? step.negativePrompt : "";
   if (outputNodeId && !Object.hasOwn(workflow?.config.workflow_api_json ?? {}, outputNodeId)) {
     throw new Error("Choose an available output node.");
@@ -181,12 +185,11 @@ function portraitInput(raw, catalog, chatId, jobId) {
   const preferences = { connectionId, workflowId, negativePrompt, outputNodeId, timeoutSeconds, fields, composition };
   const input = buildInput({
     ...step,
-    source: "none",
     presetId: "",
     bypassLoras: true,
     prompt: [composition.trim(), step.prompt.trim()].filter(Boolean).join(`
 `)
-  }, "image", { ...catalog, activeId: null }, { chatId, jobId });
+  }, "image", { ...catalog, activeId: null }, { chatId, jobId, sourceImageId });
   return {
     preferences,
     input: {
@@ -414,6 +417,8 @@ async function generatePortrait(userId, raw, chatId, jobId) {
   try {
     const options = await catalog(userId);
     const { input, preferences } = portraitInput(raw, options, chatId, jobId);
+    if (input.source_image_id)
+      await sourceImage(input.source_image_id, userId);
     const saved = await portraitPreferences(userId);
     const others = saved.filter((entry) => entry.connectionId !== preferences.connectionId || entry.workflowId !== preferences.workflowId);
     if (job.cancelled)
@@ -513,7 +518,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
       case "qg_portrait_catalog": {
         if (!spindle.permissions.has("image_gen"))
           throw new Error("Grant QuickGen the Image Generation permission.");
-        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId) };
+        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId), canReadImages: spindle.permissions.has("images") };
         break;
       }
       case "qg_portrait_generate":

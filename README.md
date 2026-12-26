@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.2.2
+**Current version:** 0.3.0
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -38,13 +38,21 @@ Generation is available only while a chat is open. If no chat is active, the Gen
 
 ### Review a Living Cast portrait
 
-In Story Continuity Engine 1.11.0 or later, open **Manage Living Cast** and choose **Generate** on a character. QuickGen opens a separate dialog with your saved ImgGen ComfyUI connections and workflows. Choose a text-to-image workflow with a mapped positive prompt. Review the character description, composition, negative prompt and workflow fields. **Reset from SCE** restores the tracked description. Use plain text without chat macros.
+In Story Continuity Engine 1.11.0 or later, open **Manage Living Cast** and choose **Generate** on a character. QuickGen opens a separate dialog with your saved ImgGen ComfyUI connections and workflows. Choose an image workflow with a mapped positive prompt. Review the character description, composition, negative prompt and workflow fields. **Reset from SCE** restores the tracked description. Use plain text without chat macros.
+
+For a **reference portrait**, map the workflow's image input to `init_image` in ImgGen. Mapping it only as a custom field exposes a filename control. The **Reference image** section appears between **Negative prompt** and **Workflow fields** when the workflow accepts a source. Enable Image Browser 0.1.9 or later and grant **Images** to both extensions.
+
+1. Select **Image Browser**, choose one image and confirm **Use image**. QuickGen shows a preview and replaces the character description with an editable instruction to preserve the person's appearance. The composition still comes first. No tracked appearance is required.
+2. Edit the prompt or use **Reset to default**. Replacing the image preserves this draft. **Clear** restores the character draft and the workflow's own image field.
+3. With SCE 1.11.3 or later, **Regenerate** restores the selected reference and both prompt drafts for the current portrait. Starting a new portrait clears them.
 
 **Generate image** runs one native image job and returns the Lumiverse image to SCE for cropping. The dialog remembers the last portrait workflow and saves composition, negative prompt, fields and run options per workflow when you generate. Each new character starts with their own description. Portraits leave your drawer settings, previous result and chat messages alone. The drawer and dialog can run one job at a time per account.
 
 During portrait generation, outside clicks are ignored. Select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
 
 ## Version history
+
+- **0.3.0** — Added Image Browser references to Living Cast portraits, separate character and reference prompts, and reference restoration on Regenerate with SCE 1.11.3.
 
 - **0.2.2** — Restored drawer and portrait progress on Lumiverse builds that restrict backend event subscriptions. Both views use the frontend progress event for the active job and chat.
 

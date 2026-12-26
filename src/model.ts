@@ -181,14 +181,15 @@ export function migrateSettings(legacy?: LegacySettings | null): Settings {
 // Only workflow preferences travel between portrait sessions. The subject is
 // supplied by Living Cast for each review, even for two people with the same name.
 export type PortraitSettings = Pick<Step, 'connectionId' | 'workflowId' | 'negativePrompt' | 'fields' | 'outputNodeId' | 'timeoutSeconds'> & { composition: string }
-export interface PortraitCatalog { catalog: Catalog; preferences: PortraitSettings[] }
+export interface PortraitCatalog { catalog: Catalog; preferences: PortraitSettings[]; canReadImages: boolean }
 export const portraitComposition = 'Solo upper-body portrait, facing the camera, relaxed neutral expression, centered at eye level. Full head and shoulders in frame with room around the face, soft even lighting, plain background.'
+export const portraitReferencePrompt = 'Create a portrait of the same person shown in the reference image. Preserve their identity, facial structure, facial features, eye color, skin tone, hairstyle, hair color, and distinctive characteristics. Maintain a faithful resemblance to the reference image.'
 export const portraitNegative = 'multiple people, cropped head, obstructed face, text, watermark'
 
 export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jobId: string) {
   const { step } = normalizeSettings({ kind: 'image', step: raw })
   const composition = (raw as Partial<PortraitSettings>)?.composition
-  if (typeof composition !== 'string' || !step.prompt.trim()) throw new Error('Enter a physical description for this portrait.')
+  if (typeof composition !== 'string' || !step.prompt.trim()) throw new Error('Enter a positive prompt for this portrait.')
   // Native generation still expands macros in custom prompts. Keep the
   // reviewed description literal, including when it came from tracked text.
   if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join('\n'))) {
@@ -197,6 +198,10 @@ export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jo
   const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step
   const connection = catalog.connections.find(c => c.id === connectionId)
   const workflow = workflows(connection).find(w => w.id === workflowId)
+  const sourceImageId = step.source === 'none' ? undefined : step.source
+  if (sourceImageId !== undefined && (!sourceImageId || sourceImageId === 'last' || !supportsSourceImage(workflow))) {
+    throw new Error('Choose a workflow with a mapped initial image and select a valid reference.')
+  }
   const negativePrompt = workflow?.config.field_mappings.some(m => m.mappedAs === 'negative_prompt') ? step.negativePrompt : ''
   if (outputNodeId && !Object.hasOwn(workflow?.config.workflow_api_json ?? {}, outputNodeId)) {
     throw new Error('Choose an available output node.')
@@ -206,9 +211,9 @@ export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jo
     .map(field => [field.key, step.fields[field.key]]))
   const preferences: PortraitSettings = { connectionId, workflowId, negativePrompt, outputNodeId, timeoutSeconds, fields, composition }
   const input = buildInput({
-    ...step, source: 'none', presetId: '', bypassLoras: true,
+    ...step, presetId: '', bypassLoras: true,
     prompt: [composition.trim(), step.prompt.trim()].filter(Boolean).join('\n'),
-  }, 'image', { ...catalog, activeId: null }, { chatId, jobId })
+  }, 'image', { ...catalog, activeId: null }, { chatId, jobId, sourceImageId })
   return {
     preferences,
     input: {

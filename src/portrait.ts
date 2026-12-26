@@ -1,7 +1,8 @@
+import { imagePicker } from './image-picker'
 import { generationProgress } from './progress'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, defaultSelection, el, runOptions, workflowFields, workflowSelectors } from './controls'
-import { emptyStep, portraitComposition, portraitNegative, workflows, type PortraitCatalog, type Step } from './model'
+import { emptyStep, portraitComposition, portraitNegative, portraitReferencePrompt, supportsSourceImage, workflows, type Asset, type PortraitCatalog, type Step } from './model'
 
 const channel = 'quick_gen:portrait:'
 const requester = 'story_continuity_engine'
@@ -13,6 +14,7 @@ interface PortraitRequest {
   name: string
   prompt: string
   editedPrompt?: string
+  reference?: { imageId: string; prompt: string; connectionId: string; workflowId: string }
 }
 type Request = <T>(type: string, payload?: Record<string, unknown>, timeout?: number) => Promise<T>
 
@@ -59,6 +61,12 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     let step: Step
     let composition = portraitComposition
     let description = typeof incoming.editedPrompt === 'string' ? incoming.editedPrompt : prompt
+    const restored = incoming.reference
+    let referenceId = typeof restored?.imageId === 'string' ? restored.imageId : ''
+    let referencePrompt = typeof restored?.prompt === 'string' ? restored.prompt : portraitReferencePrompt
+    let reference: Asset | undefined
+    let updatePicker = () => {}
+    const positiveText = () => step.source === 'none' ? description : referencePrompt
     const drafts = new Map<string, { step: Step; composition: string }>()
     const key = (value: Step) => JSON.stringify([value.connectionId, value.workflowId])
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId
@@ -81,15 +89,19 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       next.onDismiss(() => {
         if (modal !== next || active !== session) return
         active = undefined
+        picker.destroy()
         stopJob()
         reply('cancelled')
       })
       next.root.append(root)
       previous?.dismiss()
     }
+    const lookup = (imageId: unknown) => request<Asset>('qg_source_image', { imageId })
+    const picker = imagePicker(ctx, uid, lookup, () => { if (current()) updatePicker() })
     try { mount(false) }
-    catch (reason) { reply('error', { error: String(reason) }); return }
+    catch (reason) { picker.destroy(); reply('error', { error: String(reason) }); return }
     active = session
+    picker.probe()
     cancel.onclick = session.close
 
     const close = el('button', '×', 'qg-portrait-close')
@@ -143,6 +155,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       if (current()) message(reason instanceof Error ? reason.message : String(reason), true)
     }
     function choose(connectionId: string, workflowId: string) {
+      picker.cancel()
       if (step) drafts.set(key(step), { step, composition })
       const next = { ...emptyStep('image'), connectionId, workflowId, bypassLoras: true, negativePrompt: portraitNegative }
       defaultSelection(next, data.catalog)
@@ -162,15 +175,27 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       workflowSelectors(selectors, step, catalog, choose)
       form.append(selectors)
 
+      const acceptsSource = supportsSourceImage(workflow)
+      const usingReference = acceptsSource && !!referenceId
+      step.source = usingReference ? referenceId : 'none'
       const positive = el('textarea')
       positive.rows = 4
-      positive.value = description
-      positive.placeholder = 'Enter visible character details to generate a portrait.'
-      positive.oninput = () => { description = positive.value; validate() }
-      const reset = el('button', 'Reset from SCE')
+      positive.value = positiveText()
+      positive.placeholder = usingReference ? 'Describe how to use the reference image.' : 'Enter visible character details to generate a portrait.'
+      function editPrompt(value: string) {
+        if (usingReference) referencePrompt = value
+        else description = value
+        validate()
+      }
+      positive.oninput = () => editPrompt(positive.value)
+      const reset = el('button', usingReference ? 'Reset to default' : 'Reset from SCE')
       reset.type = 'button'
-      reset.onclick = () => { positive.value = description = prompt; validate(); positive.focus() }
-      form.append(reset, control('Positive prompt · character', positive))
+      reset.onclick = () => {
+        positive.value = usingReference ? portraitReferencePrompt : prompt
+        editPrompt(positive.value)
+        positive.focus()
+      }
+      form.append(reset, control(usingReference ? 'Positive prompt · reference' : 'Positive prompt · character', positive))
       const framing = el('textarea')
       framing.value = composition
       framing.oninput = () => { composition = framing.value }
@@ -179,7 +204,67 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       negative.value = negative.disabled ? '' : step.negativePrompt
       negative.placeholder = negative.disabled ? 'No negative prompt mapping in this workflow.' : ''
       negative.oninput = () => { step.negativePrompt = negative.value }
-      form.append(control('Composition · added before the character', framing), control('Negative prompt', negative))
+      form.append(control('Composition · added before the positive prompt', framing), control('Negative prompt', negative))
+
+      updatePicker = () => {}
+      if (acceptsSource) {
+        const section = el('section', '', 'qg-reference')
+        section.setAttribute('aria-label', 'Reference image')
+        section.append(el('span', 'Reference image'))
+        const row = el('div', '', 'qg-reference-row')
+        const info = el('div')
+        const browse = el('button', 'Image Browser', 'qg-outline')
+        browse.type = 'button'
+        const hint = el('small')
+        hint.id = 'qg-portrait-browser-hint'
+        browse.setAttribute('aria-describedby', hint.id)
+        const buttons = el('div', '', 'qg-reference-buttons')
+        buttons.append(browse)
+        function setReference(asset?: Asset) {
+          reference = asset
+          referenceId = asset?.id ?? ''
+          render()
+          form.querySelector<HTMLButtonElement>('.qg-reference button')?.focus({ preventScroll: true })
+        }
+        browse.onclick = async () => {
+          const target = step
+          try {
+            const asset = await picker.pick(referenceId)
+            if (asset && current() && step === target) setReference(asset)
+          } catch (reason) { failed(reason) }
+          if (current() && step === target && browse.isConnected) browse.focus({ preventScroll: true })
+        }
+        if (usingReference) {
+          if (reference) {
+            const thumbnail = el('img')
+            thumbnail.alt = 'Selected reference'
+            thumbnail.src = '/api/v1/images/' + encodeURIComponent(reference.id) + '?size=sm'
+            thumbnail.onerror = () => thumbnail.remove()
+            row.append(thumbnail)
+            info.append(el('strong', reference.original_filename || reference.id))
+          }
+          const clear = el('button', 'Clear')
+          clear.type = 'button'
+          clear.onclick = () => setReference()
+          buttons.append(clear)
+        }
+        info.append(buttons, hint)
+        row.append(info)
+        section.append(row)
+        form.append(section)
+        updatePicker = () => {
+          picker.update(browse, hint)
+          if (!data.canReadImages) {
+            browse.disabled = true
+            browse.title = 'QuickGen needs the Images permission'
+            hint.textContent = 'Grant QuickGen the Images permission and reopen this review.'
+          } else if (reference && !browse.disabled) {
+            hint.textContent = 'The reference replaces the workflow image and supplies the character’s appearance.'
+          }
+          form.disabled = loading || picker.busy
+          validate()
+        }
+      }
 
       const { fields, controls } = workflowFields(step, connection, workflow, () => {})
       if (connection && workflow && controls.some(field => field.inputImage)) {
@@ -201,12 +286,14 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       runOptions(advanced, step, 'image', workflow, () => {})
       form.append(fields, advanced)
       const problem = !catalog.connections.length ? 'Save a ComfyUI connection in ImgGen first.'
-        : !workflow ? 'Choose a saved text-to-image workflow.'
-        : !workflow.config.field_mappings.some(m => m.mappedAs === 'positive_prompt') ? 'Map a positive prompt in ImgGen for this workflow.' : ''
+        : !workflow ? 'Choose a saved image workflow.'
+        : !workflow.config.field_mappings.some(m => m.mappedAs === 'positive_prompt') ? 'Map a positive prompt in ImgGen for this workflow.'
+        : usingReference && !reference ? 'Reference unavailable. Choose another image or clear the reference.' : ''
       function validate() {
-        generate.disabled = !!problem || !description.trim() || loading || !!jobId
+        generate.disabled = !!problem || !positiveText().trim() || loading || picker.busy || !!jobId
       }
       message(problem, !!problem)
+      updatePicker()
       validate()
     }
 
@@ -227,14 +314,21 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       try {
         progress.show(status, jobId, chatId)
         const result = await request<{ imageId: string }>('qg_portrait_generate', {
-          jobId, chatId, selection: { ...step, prompt: description, composition },
+          jobId, chatId, selection: { ...step, prompt: positiveText(), composition },
         }, (step.timeoutSeconds + 60) * 1000)
         if (!current()) return
         progress.clear()
         jobId = undefined
         active = undefined
+        picker.destroy()
         modal.dismiss()
-        reply('selected', { imageId: result.imageId, editedPrompt: description })
+        // Older SCE versions understand only the character draft.
+        reply('selected', {
+          imageId: result.imageId, editedPrompt: description,
+          ...(step.source !== 'none' && { reference: {
+            imageId: step.source, prompt: referencePrompt, connectionId: step.connectionId, workflowId: step.workflowId,
+          } }),
+        })
       } catch (reason) {
         if (!current()) return
         stopJob()
@@ -242,15 +336,20 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         root.replaceChildren(form, status, actions)
         // Even if the host cannot restore a dismissible modal, Cancel still works.
         try { mount(false) } catch { /* Keep the review in the existing modal. */ }
+        updatePicker()
         failed(reason)
         generate.focus()
       }
     }
-    void request<PortraitCatalog>('qg_portrait_catalog').then(result => {
+    void request<PortraitCatalog>('qg_portrait_catalog').then(async result => {
       if (!current()) return
       data = result
+      if (referenceId && data.canReadImages) {
+        reference = await lookup(referenceId).catch(() => undefined)
+        if (!current()) return
+      }
       loading = false
-      const last = data.preferences[0]
+      const last = referenceId && restored ? restored : data.preferences[0]
       choose(last?.connectionId ?? '', last?.workflowId ?? '')
       form.querySelector('textarea')?.focus({ preventScroll: true })
     }).catch(failed)

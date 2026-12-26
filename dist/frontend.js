@@ -1,4 +1,114 @@
-// QuickGen 0.2.2 — generated from src/.
+// QuickGen 0.3.0 — generated from src/.
+
+// src/image-picker.ts
+var prefix = "image_browser:picker:";
+var requester = "quick_gen";
+function imagePicker(ctx, uid, lookup, changed) {
+  let available = false;
+  let pending;
+  const emit = (event, data = {}) => ctx.events.emit?.(prefix + event, { version: 1, requester, ...data });
+  function finish(selection, asset, error) {
+    if (selection !== pending)
+      return;
+    clearTimeout(selection.timer);
+    pending = undefined;
+    if (error)
+      selection.reject(error);
+    else
+      selection.resolve(asset);
+    changed();
+  }
+  function cancel(error) {
+    const selection = pending;
+    if (!selection)
+      return;
+    finish(selection, undefined, error);
+    if (!selection.validating) {
+      try {
+        emit("cancel", { requestId: selection.requestId });
+      } catch {}
+    }
+  }
+  function availability(value) {
+    available = value;
+    if (!value && pending)
+      cancel();
+    else
+      changed();
+  }
+  const off = [
+    ctx.events.on(prefix + "availability", (payload) => {
+      const event = payload;
+      if (event?.provider !== "image_browser" || event.version !== 1)
+        return;
+      availability(event.available === true && (!Array.isArray(event.requesters) || event.requesters.includes(requester)));
+    }),
+    ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (payload) => {
+      if (payload?.identifier === "image_browser")
+        availability(false);
+    }),
+    ctx.events.on(prefix + "result", (payload) => {
+      const event = payload;
+      const selection = pending;
+      if (!selection || selection.validating || event?.provider !== "image_browser" || event.version !== 1 || event.requester !== requester || event.requestId !== selection.requestId)
+        return;
+      clearTimeout(selection.timer);
+      if (event.status === "opened")
+        return;
+      if (event.status === "error")
+        return finish(selection, undefined, new Error(event.error || "Image Browser could not open."));
+      if (event.status !== "selected" || ctx.getActiveChat().chatId !== selection.chatId)
+        return finish(selection);
+      selection.validating = true;
+      changed();
+      lookup(event.imageId).then((asset) => {
+        if (pending === selection)
+          finish(selection, ctx.getActiveChat().chatId === selection.chatId ? asset : undefined);
+      }, (error) => finish(selection, undefined, error));
+    })
+  ];
+  return {
+    probe() {
+      availability(false);
+      emit("probe");
+    },
+    get busy() {
+      return !!pending;
+    },
+    get validating() {
+      return !!pending?.validating;
+    },
+    update(button, hint) {
+      button.disabled = !available || !!pending;
+      button.title = available ? "Choose one source image" : "Image Browser extension required";
+      hint.textContent = !available ? "Image Browser extension v0.1.9 or later must be enabled with Images permission." : pending?.validating ? "Loading selected image…" : pending ? "Choose one image in Image Browser." : "Browse all stored images, including uploads.";
+    },
+    async pick(source) {
+      if (!available || pending)
+        return;
+      const requestId = uid();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          available = false;
+          cancel(new Error("Image Browser did not open. Enable Image Browser v0.1.9 or later, then refresh QuickGen."));
+        }, 3000);
+        pending = { requestId, chatId: ctx.getActiveChat().chatId, timer, validating: false, resolve, reject };
+        changed();
+        try {
+          emit("request", { requestId, ...source && !["none", "last"].includes(source) ? { selectedImageId: source } : {} });
+        } catch (error) {
+          cancel(new Error(String(error)));
+        }
+      });
+    },
+    cancel,
+    destroy() {
+      for (const unsubscribe of off)
+        unsubscribe?.();
+      cancel();
+    }
+  };
+}
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -63,6 +173,7 @@ function inputImageValues(workflow, fields) {
   return files;
 }
 var portraitComposition = "Solo upper-body portrait, facing the camera, relaxed neutral expression, centered at eye level. Full head and shoulders in frame with room around the face, soft even lighting, plain background.";
+var portraitReferencePrompt = "Create a portrait of the same person shown in the reference image. Preserve their identity, facial structure, facial features, eye color, skin tone, hairstyle, hair color, and distinctive characteristics. Maintain a faithful resemblance to the reference image.";
 var portraitNegative = "multiple people, cropped head, obstructed face, text, watermark";
 
 // src/controls.ts
@@ -225,7 +336,7 @@ function generationProgress(ctx) {
 
 // src/portrait.ts
 var channel = "quick_gen:portrait:";
-var requester = "story_continuity_engine";
+var requester2 = "story_continuity_engine";
 function portraitDialog(ctx, request, uid) {
   let active;
   let disposed = false;
@@ -239,14 +350,14 @@ function portraitDialog(ctx, request, uid) {
     }
   }
   function announce() {
-    emit("availability", { requesters: [requester], available: !availability, reason: availability });
+    emit("availability", { requesters: [requester2], available: !availability, reason: availability });
   }
   function open(payload) {
     const incoming = payload;
-    if (disposed || incoming?.version !== 1 || incoming.requester !== requester || typeof incoming.requestId !== "string" || !incoming.requestId || incoming.requestId.length > 256 || typeof incoming.name !== "string" || typeof incoming.prompt !== "string")
+    if (disposed || incoming?.version !== 1 || incoming.requester !== requester2 || typeof incoming.requestId !== "string" || !incoming.requestId || incoming.requestId.length > 256 || typeof incoming.name !== "string" || typeof incoming.prompt !== "string")
       return;
     const { chatId, requestId, name, prompt } = incoming;
-    const reply = (status, extra = {}) => emit("result", { requester, requestId, chatId, status, ...extra });
+    const reply = (status, extra = {}) => emit("result", { requester: requester2, requestId, chatId, status, ...extra });
     if (active || availability || !chatId || ctx.getActiveChat().chatId !== chatId) {
       reply("error", { error: active ? "Close the current portrait review first." : "Reopen Living Cast in the active chat." });
       return;
@@ -269,6 +380,12 @@ function portraitDialog(ctx, request, uid) {
     let step;
     let composition = portraitComposition;
     let description = typeof incoming.editedPrompt === "string" ? incoming.editedPrompt : prompt;
+    const restored = incoming.reference;
+    let referenceId = typeof restored?.imageId === "string" ? restored.imageId : "";
+    let referencePrompt = typeof restored?.prompt === "string" ? restored.prompt : portraitReferencePrompt;
+    let reference;
+    let updatePicker = () => {};
+    const positiveText = () => step.source === "none" ? description : referencePrompt;
     const drafts = new Map;
     const key = (value) => JSON.stringify([value.connectionId, value.workflowId]);
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId;
@@ -293,19 +410,27 @@ function portraitDialog(ctx, request, uid) {
         if (modal !== next || active !== session)
           return;
         active = undefined;
+        picker.destroy();
         stopJob();
         reply("cancelled");
       });
       next.root.append(root);
       previous?.dismiss();
     }
+    const lookup = (imageId) => request("qg_source_image", { imageId });
+    const picker = imagePicker(ctx, uid, lookup, () => {
+      if (current())
+        updatePicker();
+    });
     try {
       mount(false);
     } catch (reason) {
+      picker.destroy();
       reply("error", { error: String(reason) });
       return;
     }
     active = session;
+    picker.probe();
     cancel.onclick = session.close;
     const close = el("button", "×", "qg-portrait-close");
     close.setAttribute("aria-label", "Close portrait generation");
@@ -364,6 +489,7 @@ function portraitDialog(ctx, request, uid) {
         message(reason instanceof Error ? reason.message : String(reason), true);
     }
     function choose(connectionId, workflowId) {
+      picker.cancel();
       if (step)
         drafts.set(key(step), { step, composition });
       const next = { ...emptyStep("image"), connectionId, workflowId, bypassLoras: true, negativePrompt: portraitNegative };
@@ -382,22 +508,29 @@ function portraitDialog(ctx, request, uid) {
       const selectors = el("div", "", "qg-pair");
       workflowSelectors(selectors, step, catalog, choose);
       form.append(selectors);
+      const acceptsSource = supportsSourceImage(workflow);
+      const usingReference = acceptsSource && !!referenceId;
+      step.source = usingReference ? referenceId : "none";
       const positive = el("textarea");
       positive.rows = 4;
-      positive.value = description;
-      positive.placeholder = "Enter visible character details to generate a portrait.";
-      positive.oninput = () => {
-        description = positive.value;
+      positive.value = positiveText();
+      positive.placeholder = usingReference ? "Describe how to use the reference image." : "Enter visible character details to generate a portrait.";
+      function editPrompt(value) {
+        if (usingReference)
+          referencePrompt = value;
+        else
+          description = value;
         validate();
-      };
-      const reset = el("button", "Reset from SCE");
+      }
+      positive.oninput = () => editPrompt(positive.value);
+      const reset = el("button", usingReference ? "Reset to default" : "Reset from SCE");
       reset.type = "button";
       reset.onclick = () => {
-        positive.value = description = prompt;
-        validate();
+        positive.value = usingReference ? portraitReferencePrompt : prompt;
+        editPrompt(positive.value);
         positive.focus();
       };
-      form.append(reset, control("Positive prompt · character", positive));
+      form.append(reset, control(usingReference ? "Positive prompt · reference" : "Positive prompt · character", positive));
       const framing = el("textarea");
       framing.value = composition;
       framing.oninput = () => {
@@ -410,7 +543,70 @@ function portraitDialog(ctx, request, uid) {
       negative.oninput = () => {
         step.negativePrompt = negative.value;
       };
-      form.append(control("Composition · added before the character", framing), control("Negative prompt", negative));
+      form.append(control("Composition · added before the positive prompt", framing), control("Negative prompt", negative));
+      updatePicker = () => {};
+      if (acceptsSource) {
+        let setReference = function(asset) {
+          reference = asset;
+          referenceId = asset?.id ?? "";
+          render();
+          form.querySelector(".qg-reference button")?.focus({ preventScroll: true });
+        };
+        const section = el("section", "", "qg-reference");
+        section.setAttribute("aria-label", "Reference image");
+        section.append(el("span", "Reference image"));
+        const row = el("div", "", "qg-reference-row");
+        const info = el("div");
+        const browse = el("button", "Image Browser", "qg-outline");
+        browse.type = "button";
+        const hint = el("small");
+        hint.id = "qg-portrait-browser-hint";
+        browse.setAttribute("aria-describedby", hint.id);
+        const buttons = el("div", "", "qg-reference-buttons");
+        buttons.append(browse);
+        browse.onclick = async () => {
+          const target = step;
+          try {
+            const asset = await picker.pick(referenceId);
+            if (asset && current() && step === target)
+              setReference(asset);
+          } catch (reason) {
+            failed(reason);
+          }
+          if (current() && step === target && browse.isConnected)
+            browse.focus({ preventScroll: true });
+        };
+        if (usingReference) {
+          if (reference) {
+            const thumbnail = el("img");
+            thumbnail.alt = "Selected reference";
+            thumbnail.src = "/api/v1/images/" + encodeURIComponent(reference.id) + "?size=sm";
+            thumbnail.onerror = () => thumbnail.remove();
+            row.append(thumbnail);
+            info.append(el("strong", reference.original_filename || reference.id));
+          }
+          const clear = el("button", "Clear");
+          clear.type = "button";
+          clear.onclick = () => setReference();
+          buttons.append(clear);
+        }
+        info.append(buttons, hint);
+        row.append(info);
+        section.append(row);
+        form.append(section);
+        updatePicker = () => {
+          picker.update(browse, hint);
+          if (!data.canReadImages) {
+            browse.disabled = true;
+            browse.title = "QuickGen needs the Images permission";
+            hint.textContent = "Grant QuickGen the Images permission and reopen this review.";
+          } else if (reference && !browse.disabled) {
+            hint.textContent = "The reference replaces the workflow image and supplies the character’s appearance.";
+          }
+          form.disabled = loading || picker.busy;
+          validate();
+        };
+      }
       const { fields, controls } = workflowFields(step, connection, workflow, () => {});
       if (connection && workflow && controls.some((field) => field.inputImage)) {
         const refresh = el("button", "Refresh ComfyUI images");
@@ -436,11 +632,12 @@ function portraitDialog(ctx, request, uid) {
       advanced.append(el("summary", "Run options"));
       runOptions(advanced, step, "image", workflow, () => {});
       form.append(fields, advanced);
-      const problem = !catalog.connections.length ? "Save a ComfyUI connection in ImgGen first." : !workflow ? "Choose a saved text-to-image workflow." : !workflow.config.field_mappings.some((m) => m.mappedAs === "positive_prompt") ? "Map a positive prompt in ImgGen for this workflow." : "";
+      const problem = !catalog.connections.length ? "Save a ComfyUI connection in ImgGen first." : !workflow ? "Choose a saved image workflow." : !workflow.config.field_mappings.some((m) => m.mappedAs === "positive_prompt") ? "Map a positive prompt in ImgGen for this workflow." : usingReference && !reference ? "Reference unavailable. Choose another image or clear the reference." : "";
       function validate() {
-        generate.disabled = !!problem || !description.trim() || loading || !!jobId;
+        generate.disabled = !!problem || !positiveText().trim() || loading || picker.busy || !!jobId;
       }
       message(problem, !!problem);
+      updatePicker();
       validate();
     }
     generate.onclick = async () => {
@@ -469,15 +666,25 @@ function portraitDialog(ctx, request, uid) {
         const result = await request("qg_portrait_generate", {
           jobId,
           chatId,
-          selection: { ...step, prompt: description, composition }
+          selection: { ...step, prompt: positiveText(), composition }
         }, (step.timeoutSeconds + 60) * 1000);
         if (!current())
           return;
         progress.clear();
         jobId = undefined;
         active = undefined;
+        picker.destroy();
         modal.dismiss();
-        reply("selected", { imageId: result.imageId, editedPrompt: description });
+        reply("selected", {
+          imageId: result.imageId,
+          editedPrompt: description,
+          ...step.source !== "none" && { reference: {
+            imageId: step.source,
+            prompt: referencePrompt,
+            connectionId: step.connectionId,
+            workflowId: step.workflowId
+          } }
+        });
       } catch (reason) {
         if (!current())
           return;
@@ -487,16 +694,24 @@ function portraitDialog(ctx, request, uid) {
         try {
           mount(false);
         } catch {}
+        updatePicker();
         failed(reason);
         generate.focus();
       }
     };
-    request("qg_portrait_catalog").then((result) => {
+    request("qg_portrait_catalog").then(async (result) => {
       if (!current())
         return;
       data = result;
+      if (referenceId && data.canReadImages) {
+        reference = await lookup(referenceId).catch(() => {
+          return;
+        });
+        if (!current())
+          return;
+      }
       loading = false;
-      const last = data.preferences[0];
+      const last = referenceId && restored ? restored : data.preferences[0];
       choose(last?.connectionId ?? "", last?.workflowId ?? "");
       form.querySelector("textarea")?.focus({ preventScroll: true });
     }).catch(failed);
@@ -506,11 +721,11 @@ function portraitDialog(ctx, request, uid) {
     ctx.events.on(channel + "request", open),
     ctx.events.on(channel + "cancel", (payload) => {
       const event = payload;
-      if (event?.version === 1 && event.requester === requester && active && active.id === event.requestId && active.chatId === event.chatId)
+      if (event?.version === 1 && event.requester === requester2 && active && active.id === event.requestId && active.chatId === event.chatId)
         active.close();
     }),
     ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (payload) => {
-      if (payload?.identifier === requester)
+      if (payload?.identifier === requester2)
         active?.close();
     })
   ];
@@ -569,6 +784,14 @@ var styles = `
 .qg.qg-portrait {padding:0; max-width:none}
 .qg-portrait fieldset {border:0; margin:0; padding:0; min-width:0}
 .qg-portrait fieldset>button {float:right; padding:0; min-height:0; font-size:12px; border:0; color:var(--lumiverse-primary)}
+.qg-reference {font-size:calc(13px * var(--lumiverse-font-scale,1)); overflow-wrap:anywhere}
+.qg-reference>span {color:var(--qg-muted); font-weight:500}
+.qg-reference-row {display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-top:6px; padding:10px 12px; border:1px solid var(--qg-border); border-radius:10px; background:var(--lumiverse-fill-subtle)}
+.qg-reference-row img {width:72px; height:84px; border-radius:6px; object-fit:contain; background:var(--lumiverse-bg)}
+.qg-reference-row>div {flex:1 1 180px; min-width:0; display:grid; gap:6px}
+.qg-reference-row strong {font-weight:500}
+.qg-reference-buttons {display:flex; flex-wrap:wrap; gap:8px}
+.qg-reference small {line-height:1.5}
 .qg-portrait .qg-pair,.qg-portrait details[open] {display:grid; gap:0 14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
 .qg-portrait summary,.qg-portrait details>button {grid-column:1/-1}
 .qg-portrait label {min-width:0; overflow-wrap:anywhere}
@@ -582,7 +805,6 @@ var styles = `
 `;
 
 // src/frontend.ts
-var pickerEvents = { probe: "image_browser:picker:probe", availability: "image_browser:picker:availability", request: "image_browser:picker:request", result: "image_browser:picker:result", cancel: "image_browser:picker:cancel" };
 var clone = (value) => JSON.parse(JSON.stringify(value));
 var uid = () => `qg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 var sameWorkflow = (a, b) => a.connectionId === b.connectionId && a.workflowId === b.workflowId;
@@ -602,11 +824,9 @@ function setup(ctx) {
   let disposed = false;
   let starting = false;
   let refreshingInputImages = false;
-  let browserAvailable = false;
-  let validatingSource;
+  let pickingFor;
   let browserButton;
   let browserHint;
-  let picker;
   const inserting = new Set;
   const unavailableMedia = new Set;
   let saveTimer;
@@ -680,27 +900,17 @@ function setup(ctx) {
     else
       saveTimer = setTimeout(persist, 600);
   }
-  function updateBrowserControl() {
-    if (browserButton) {
-      browserButton.disabled = !browserAvailable || !!picker || !!validatingSource;
-      browserButton.title = browserAvailable ? "Choose one source image" : "Image Browser extension required";
-    }
-    if (browserHint)
-      browserHint.textContent = !browserAvailable ? "Image Browser extension v0.1.9 or later must be enabled with Images permission." : picker ? "Choose one image in Image Browser." : validatingSource ? "Loading selected image…" : "Browse all stored images, including uploads.";
-  }
-  function cancelPicker() {
-    if (!picker)
-      return;
-    const requestId = picker.requestId;
-    clearTimeout(picker.timer);
-    picker = undefined;
-    try {
-      ctx.events.emit?.(pickerEvents.cancel, { version: 1, requester: "quick_gen", requestId });
-    } catch (reason) {
-      if (!disposed)
-        throw reason;
-    }
+  let pickerBusy = false;
+  const picker = imagePicker(ctx, uid, (imageId) => request("qg_source_image", { imageId }), () => {
     updateBrowserControl();
+    if (pickerBusy !== picker.busy) {
+      pickerBusy = picker.busy;
+      renderStatus();
+    }
+  });
+  function updateBrowserControl() {
+    if (browserButton && browserHint)
+      picker.update(browserButton, browserHint);
   }
   function workflowFor(step) {
     const connection = state?.catalog?.connections.find((entry) => entry.id === step.connectionId);
@@ -745,95 +955,35 @@ function setup(ctx) {
       draft.workflowImages.push({ connectionId: step.connectionId, workflowId: step.workflowId, source: step.source, fields });
     }
     restoreWorkflowImages(draft, next);
-    cancelPicker();
+    if (!picker.validating)
+      picker.cancel();
     state.selectedSource = null;
     draft.step = next;
     render();
     changed(true);
     loadSelectedSource(next);
   }
-  function openImageBrowser() {
-    if (!browserAvailable || picker || validatingSource || !draft)
+  async function openImageBrowser() {
+    if (picker.busy || !draft)
       return;
-    picker = { requestId: uid(), connectionId: draft.step.connectionId, workflowId: draft.step.workflowId, source: draft.step.source, chatId: ctx.getActiveChat().chatId };
-    picker.timer = setTimeout(() => {
-      cancelPicker();
-      browserAvailable = false;
-      updateBrowserControl();
-      showError(new Error("Image Browser did not open. Enable Image Browser v0.1.9 or later, then refresh QuickGen."));
-    }, 3000);
-    updateBrowserControl();
-    ctx.events.emit(pickerEvents.request, {
-      version: 1,
-      requester: "quick_gen",
-      requestId: picker.requestId,
-      ...!["none", "last"].includes(picker.source) && picker.source ? { selectedImageId: picker.source } : {}
-    });
-  }
-  const offBrowserAvailability = ctx.events.on(pickerEvents.availability, (payload) => {
-    const message = payload;
-    if (disposed || message?.provider !== "image_browser" || message.version !== 1)
+    const selected = pickingFor = { connectionId: draft.step.connectionId, workflowId: draft.step.workflowId };
+    const asset = await picker.pick(draft.step.source);
+    if (!asset || disposed || !state || selected !== pickingFor || !supportsSourceImage(workflowFor(selected)))
       return;
-    browserAvailable = message.available === true;
-    if (!browserAvailable)
-      cancelPicker();
-    updateBrowserControl();
-  });
-  const offBrowserUnload = ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (payload) => {
-    if (payload?.identifier !== "image_browser")
-      return;
-    browserAvailable = false;
-    cancelPicker();
-    updateBrowserControl();
-  });
-  const offPickerResult = ctx.events.on(pickerEvents.result, (payload) => {
-    const message = payload;
-    if (disposed || !picker || message?.provider !== "image_browser" || message.version !== 1 || message.requester !== "quick_gen" || message.requestId !== picker.requestId)
-      return;
-    clearTimeout(picker.timer);
-    if (message.status === "opened")
-      return;
-    const selected = picker;
-    picker = undefined;
-    updateBrowserControl();
-    if (message.status === "error") {
-      showError(new Error(message.error || "Image Browser could not open."));
-      return;
+    if (sameWorkflow(draft.step, selected)) {
+      state.selectedSource = asset;
+      draft.step.source = asset.id;
+      render();
+    } else {
+      const history = draft.workflowImages ??= [];
+      const previous = history.find((entry) => sameWorkflow(entry, selected));
+      if (previous)
+        previous.source = asset.id;
+      else
+        history.push({ ...selected, source: asset.id, fields: {} });
     }
-    if (message.status !== "selected")
-      return;
-    validatingSource = selected;
-    updateBrowserControl();
-    renderStatus();
-    request("qg_source_image", { imageId: message.imageId }).then((asset) => {
-      if (disposed || !draft || !state || validatingSource !== selected || ctx.getActiveChat().chatId !== selected.chatId || !supportsSourceImage(workflowFor(selected)))
-        return;
-      if (sameWorkflow(draft.step, selected)) {
-        state.selectedSource = asset;
-        draft.step.source = asset.id;
-        render();
-      } else {
-        const history = draft.workflowImages ??= [];
-        const previous = history.find((entry) => sameWorkflow(entry, selected));
-        if (previous)
-          previous.source = asset.id;
-        else
-          history.push({ connectionId: selected.connectionId, workflowId: selected.workflowId, source: asset.id, fields: {} });
-      }
-      changed(true);
-    }).catch((reason) => {
-      if (!disposed && validatingSource === selected)
-        showError(reason);
-    }).finally(() => {
-      if (validatingSource !== selected)
-        return;
-      validatingSource = undefined;
-      if (!disposed) {
-        updateBrowserControl();
-        renderStatus();
-      }
-    });
-  });
+    changed(true);
+  }
   function renderStep() {
     const { kind, step } = draft;
     const connection = state.catalog?.connections.find((c) => c.id === step.connectionId);
@@ -869,10 +1019,10 @@ function setup(ctx) {
       if (state.selectedSource?.id === step.source && !state.assets.some((asset) => asset.id === step.source))
         sourceItems.push({ value: step.source, label: `Selected image: ${state.selectedSource.original_filename || step.source}` });
       const sourceControl = select(sourceItems, step.source, (value) => {
-        if (picker && sameWorkflow(step, picker))
-          cancelPicker();
-        if (validatingSource && sameWorkflow(step, validatingSource))
-          validatingSource = undefined;
+        if (pickingFor && sameWorkflow(step, pickingFor)) {
+          pickingFor = undefined;
+          picker.cancel();
+        }
         step.source = value;
         render();
         changed(true);
@@ -936,7 +1086,7 @@ function setup(ctx) {
     return panel;
   }
   async function generate() {
-    if (!draft || !state || validatingSource || refreshingInputImages)
+    if (!draft || !state || picker.busy || refreshingInputImages)
       return;
     const chatId = ctx.getActiveChat().chatId;
     if (!chatId) {
@@ -998,7 +1148,7 @@ function setup(ctx) {
     tab.setBadge(busy ? "…" : null);
     const actions = el("div", "", "qg-actions");
     const generateButton = button(`Generate ${draft?.kind ?? "video"}`, generate, "qg-primary");
-    generateButton.disabled = !chatId || busy || !!validatingSource || refreshingInputImages || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length;
+    generateButton.disabled = !chatId || busy || picker.busy || refreshingInputImages || inserting.size > 0 || !state?.supported || !state.catalog?.connections.length;
     actions.append(generateButton);
     if (!chatId) {
       const hint = el("small", "Open a chat to generate.");
@@ -1135,9 +1285,7 @@ function setup(ctx) {
     root.append(el("footer", "Your last selection is remembered in QuickGen. “Use active” is captured when a run starts. ImgGen’s active selections stay unchanged."));
   }
   async function refresh(pruneMissingWorkflows = false) {
-    cancelPicker();
-    browserAvailable = false;
-    ctx.events.emit?.(pickerEvents.probe, { version: 1, requester: "quick_gen" });
+    picker.probe();
     error = "";
     const next = await request("qg_bootstrap", { pruneMissingWorkflows });
     if (disposed)
@@ -1158,12 +1306,12 @@ function setup(ctx) {
   }
   const offChat = ctx.events.on("CHAT_SWITCHED", () => {
     portraits.chatChanged();
-    cancelPicker();
+    picker.cancel();
     renderStatus();
   });
   const offChatState = ctx.state?.subscribe("chat.active", () => {
     portraits.chatChanged();
-    cancelPicker();
+    picker.cancel();
     renderStatus();
   });
   const offConnections = ctx.events.on("IMAGE_GEN_CONNECTION_CHANGED", () => {
@@ -1179,7 +1327,7 @@ function setup(ctx) {
     disposed = true;
     progress.clear();
     portraits.destroy();
-    cancelPicker();
+    picker.destroy();
     clearTimeout(saveTimer);
     for (const callback of pending.values()) {
       clearTimeout(callback.timer);
@@ -1190,9 +1338,6 @@ function setup(ctx) {
     offChat();
     offChatState?.();
     offConnections();
-    offBrowserAvailability();
-    offBrowserUnload();
-    offPickerResult();
     offAction();
     action.destroy();
     tab.destroy();

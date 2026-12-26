@@ -2,15 +2,18 @@ import { expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
-import { emptyStep, portraitInput } from '../src/model'
+import { emptyStep, portraitInput, portraitReferencePrompt } from '../src/model'
 
-test('portrait review uses the selected workflow, isolates drawer state and cancels late images', async () => {
+async function harness(canReadImages = false) {
   const dom = new JSDOM('<main></main>')
   Object.assign(globalThis, { document: dom.window.document, HTMLElement: dom.window.HTMLElement, HTMLVideoElement: dom.window.HTMLVideoElement })
   const drawer = document.querySelector('main')!
   const events = new Map<string, Set<(payload: any) => void>>()
   const results: any[] = [], calls: any[] = [], cancelled: string[] = []
+  const requests: any[] = [], cancellations: any[] = []
   const emit = (name: string, payload: any) => {
+    if (name === 'image_browser:picker:request') requests.push(payload)
+    if (name === 'image_browser:picker:cancel') cancellations.push(payload)
     if (name === 'quick_gen:portrait:result') results.push(payload)
     for (const callback of events.get(name) ?? []) callback(payload)
   }
@@ -26,6 +29,10 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
   }
   const workflows = [
     { id: 'default', name: 'Default', config },
+    { id: 'ref', name: 'Reference', config: {
+      workflow_api_json: { ...config.workflow_api_json, '4': { class_type: 'LoadImage', inputs: { image: 'original.png' } } },
+      field_mappings: [...config.field_mappings, ...['custom', 'init_image'].map(mappedAs => ({ nodeId: '4', fieldName: 'image', mappedAs }))],
+    } },
     { id: 'portrait', name: 'Portrait', config: {
       workflow_api_json: { ...config.workflow_api_json, '3': { class_type: 'CLIPTextEncode', inputs: { text: 'default' } } },
       field_mappings: [...config.field_mappings, { nodeId: '3', fieldName: 'text', mappedAs: 'negative_prompt' }],
@@ -34,7 +41,12 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
   const selection = { kind: 'image', outputTarget: 'chat_attachment', step: { ...emptyStep('image'), prompt: 'Drawer', connectionId: 'conn', workflowId: 'default' } }
   const storage = new Map<string, any>([['selection.json', selection]])
   ;(globalThis as any).spindle = {
-    permissions: { has: (permission: string) => permission === 'image_gen' },
+    permissions: { has: (permission: string) => permission === 'image_gen' || (canReadImages && permission === 'images') },
+    images: {
+      list: async () => ({ data: [] }),
+      get: async (id: string, options: { userId: string }) => id === 'missing' || options.userId !== 'alice' ? null
+        : { id, original_filename: id + '.png', mime_type: 'image/png' },
+    },
     userStorage: {
       getJson: async (path: string, options: any) => structuredClone(storage.get(path) ?? options.fallback),
       setJson: async (path: string, value: any) => storage.set(path, structuredClone(value)),
@@ -84,8 +96,8 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     onBackendMessage(callback: typeof receive) { receive = callback; return () => {} },
     sendToBackend(payload: any) { void send(structuredClone(payload), 'alice') },
   } as unknown as SpindleFrontendContext)
-  const open = async (name: string, prompt: string) => {
-    emit('quick_gen:portrait:request', { version: 1, requester: 'story_continuity_engine', chatId, requestId: name, name, prompt })
+  const open = async (name: string, prompt: string, retry = {}) => {
+    emit('quick_gen:portrait:request', { version: 1, requester: 'story_continuity_engine', chatId, requestId: name, name, prompt, ...retry })
     await Bun.sleep(1)
     expect(results.at(-1).status).toBe('opened')
   }
@@ -94,11 +106,31 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     node.value = value
     node.dispatchEvent(new dom.window.Event(node.tagName === 'TEXTAREA' ? 'input' : 'change'))
   }
-  try {
+  const positive = () => document.querySelector('article textarea') as HTMLTextAreaElement
+  const workflow = () => document.querySelectorAll<HTMLSelectElement>('article select')[1]!
+  const switchChat = () => { chatId = 'other'; emit('CHAT_SWITCHED', {}) }
+  const cleanup = () => { teardown(); dom.window.close() }
+  const announce = () => emit('image_browser:picker:availability', { version: 1, provider: 'image_browser', available: true })
+  const pick = async (imageId?: string) => {
+    button('Image Browser').click()
+    const request = requests.at(-1)
+    const result = { ...request, provider: 'image_browser' }
+    emit('image_browser:picker:result', { ...result, status: 'opened' })
+    expect(button('Generate image').disabled).toBe(true)
+    emit('image_browser:picker:result', { ...result, status: imageId ? 'selected' : 'cancelled', imageId })
     await Bun.sleep(1)
+    return request
+  }
+  await Bun.sleep(1)
+  return { open, positive, workflow, button, edit, switchChat, cleanup, results, calls, cancelled, bar, events, progress,
+    finish: () => finish(), fail: () => fail(), storage, selection, drawer, announce, pick, requests, cancellations, emit }
+}
+
+test('portrait review uses the selected workflow, isolates drawer state and cancels late images', async () => {
+  const { open, positive, workflow, button, edit, switchChat, cleanup, results, calls, cancelled, bar, events, progress,
+    finish, fail, storage, selection, drawer } = await harness()
+  try {
     await open('Ada', 'Brown eyes')
-    const positive = () => document.querySelector('article textarea') as HTMLTextAreaElement
-    const workflow = () => document.querySelectorAll<HTMLSelectElement>('article select')[1]!
     expect(positive().value).toBe('Brown eyes')
     edit(positive(), '')
     expect(button('Generate image').disabled).toBe(true)
@@ -176,8 +208,7 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     button('Generate image').click()
     await Bun.sleep(1)
     button('×').click()
-    chatId = 'other'
-    emit('CHAT_SWITCHED', {})
+    switchChat()
     expect(cancelled).toEqual([calls[1].clientJobId, calls[2].clientJobId])
     expect(document.querySelector('article')).toBeNull()
     expect(events.get('IMAGE_GEN_PROGRESS')?.size).toBe(0)
@@ -198,9 +229,106 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     expect(document.querySelector('article')?.textContent).toContain('Generation failed')
     document.querySelector('article')!.click()
     expect(results.at(-1)).toMatchObject({ requestId: 'Lee', status: 'cancelled' })
-  } finally { teardown(); dom.window.close() }
+  } finally { cleanup() }
 })
 
 test('portrait prompts cannot pull chat macros into a reviewed description', () => {
   expect(() => portraitInput({ prompt: '{{lastMessage}}', composition: '' }, { connections: [], presets: [], activeId: null, activeConnectionId: null }, 'chat', 'job')).toThrow('plain text')
+})
+
+test('reference confirmation swaps drafts, overrides the workflow file and restores only on Regenerate', async () => {
+  const { open, edit, workflow, button, positive, announce, pick, calls, finish, results, storage, selection, cleanup } = await harness(true)
+  const file = () => document.querySelector<HTMLInputElement>('article details input[type=text]')!
+  try {
+    await open('Ada', 'Tracked details')
+    expect(button('Image Browser')).toBeUndefined()
+    edit(positive(), 'Edited details')
+    edit(workflow(), 'ref')
+    const section = document.querySelector('article .qg-reference')!
+    expect(section.previousElementSibling?.textContent).toContain('Negative prompt')
+    expect(section.nextElementSibling?.textContent).toContain('Workflow fields')
+    expect(button('Image Browser').disabled).toBe(true)
+    announce()
+    expect(button('Image Browser').disabled).toBe(false)
+    await pick()
+    expect(positive().value).toBe('Edited details')
+    edit(document.querySelectorAll<HTMLTextAreaElement>('article textarea')[1]!, 'Upper body')
+    await pick('first')
+    expect(positive().value).toBe(portraitReferencePrompt)
+    expect(file().disabled).toBe(true)
+    expect(document.querySelector('article img')?.getAttribute('src')).toBe('/api/v1/images/first?size=sm')
+    edit(positive(), 'Custom')
+    button('Reset to default').click()
+    expect(positive().value).toBe(portraitReferencePrompt)
+    edit(positive(), 'Keep the same face')
+    expect((await pick('second')).selectedImageId).toBe('first')
+    await pick('missing')
+    expect(document.querySelector('article')?.textContent).toContain('second.png')
+    expect(positive().value).toBe('Keep the same face')
+    edit(workflow(), 'default')
+    expect(positive().value).toBe('Edited details')
+    expect(button('Image Browser')).toBeUndefined()
+    edit(workflow(), 'ref')
+    expect(positive().value).toBe('Keep the same face')
+    button('Generate image').click()
+    await Bun.sleep(1)
+    expect(calls[0]).toMatchObject({ prompt: 'Upper body\nKeep the same face', source_image_id: 'second', userId: 'alice' })
+    expect(calls[0].parameters.comfyui_field_values.init_image).toBeUndefined()
+    expect(JSON.stringify(calls[0])).not.toContain('details')
+    finish()
+    await Bun.sleep(1)
+    const { editedPrompt, reference } = results.at(-1)
+    expect(editedPrompt).toBe('Edited details')
+    expect(reference).toEqual({ imageId: 'second', prompt: 'Keep the same face', connectionId: 'conn', workflowId: 'ref' })
+    expect(storage.get('selection.json')).toEqual(selection)
+    expect(JSON.stringify(storage.get('portrait-workflows.json'))).not.toMatch(/second|Keep the same face|Edited details/)
+    await open('Retry', 'Tracked details', { editedPrompt, reference })
+    expect(positive().value).toBe(reference.prompt)
+    expect(document.querySelector('article')?.textContent).toContain('second.png')
+    button('Clear').click()
+    expect(file().disabled).toBe(false)
+    expect(positive().value).toBe('Edited details')
+    button('Generate image').click()
+    await Bun.sleep(1)
+    expect(calls[1].source_image_id).toBeUndefined()
+    expect(calls[1].parameters.comfyui_field_values.init_image).toBe('original.png')
+    finish()
+    await Bun.sleep(1)
+    expect(results.at(-1).reference).toBeUndefined()
+    await open('Mira', '')
+    expect(positive().value).toBe('')
+    expect(button('Generate image').disabled).toBe(true)
+    announce()
+    await pick('third')
+    expect(positive().value).toBe(portraitReferencePrompt)
+    expect(button('Generate image').disabled).toBe(false)
+  } finally { cleanup() }
+})
+
+test('deleted references block regeneration and chat changes cancel the picker', async () => {
+  const h = await harness(true)
+  try {
+    await h.open('Retry', 'Profile', { reference: { imageId: 'missing', prompt: 'Use face', connectionId: 'conn', workflowId: 'ref' } })
+    expect(h.positive().value).toBe('Use face')
+    expect(h.button('Generate image').disabled).toBe(true)
+    h.announce()
+    h.button('Image Browser').click()
+    const request = h.requests.at(-1)
+    h.switchChat()
+    expect(h.cancellations.at(-1).requestId).toBe(request.requestId)
+    h.emit('image_browser:picker:result', { ...request, provider: 'image_browser', status: 'selected', imageId: 'late' })
+    expect(h.results.at(-1).status).toBe('cancelled')
+    expect(h.calls).toHaveLength(0)
+  } finally { h.cleanup() }
+})
+
+test('missing QuickGen Images permission leaves text generation available', async () => {
+  const h = await harness()
+  try {
+    await h.open('Ada', 'Freckles')
+    h.edit(h.workflow(), 'ref')
+    h.announce()
+    expect(h.button('Image Browser').disabled).toBe(true)
+    expect(h.button('Generate image').disabled).toBe(false)
+  } finally { h.cleanup() }
 })

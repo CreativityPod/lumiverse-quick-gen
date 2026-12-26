@@ -32,6 +32,14 @@ export const styles = `
 .qg.qg-portrait {padding:0; max-width:none}
 .qg-portrait fieldset {border:0; margin:0; padding:0; min-width:0}
 .qg-portrait fieldset>button {float:right; padding:0; min-height:0; font-size:12px; border:0; color:var(--lumiverse-primary)}
+.qg-reference {font-size:calc(13px * var(--lumiverse-font-scale,1)); overflow-wrap:anywhere}
+.qg-reference>span {color:var(--qg-muted); font-weight:500}
+.qg-reference-row {display:flex; align-items:center; flex-wrap:wrap; gap:12px; margin-top:6px; padding:10px 12px; border:1px solid var(--qg-border); border-radius:10px; background:var(--lumiverse-fill-subtle)}
+.qg-reference-row img {width:72px; height:84px; border-radius:6px; object-fit:contain; background:var(--lumiverse-bg)}
+.qg-reference-row>div {flex:1 1 180px; min-width:0; display:grid; gap:6px}
+.qg-reference-row strong {font-weight:500}
+.qg-reference-buttons {display:flex; flex-wrap:wrap; gap:8px}
+.qg-reference small {line-height:1.5}
 .qg-portrait .qg-pair,.qg-portrait details[open] {display:grid; gap:0 14px; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr))}
 .qg-portrait summary,.qg-portrait details>button {grid-column:1/-1}
 .qg-portrait label {min-width:0; overflow-wrap:anywhere}
