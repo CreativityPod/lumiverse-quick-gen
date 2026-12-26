@@ -1,4 +1,4 @@
-// QuickGen 0.3.0 — generated from src/.
+// QuickGen 0.3.1 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -273,16 +273,16 @@ async function catalog(userId) {
   return { ...presets, connections: await Promise.all(comfyConnections.map(async ({ id, name, provider, metadata, api_url }) => {
     const connection = { id, name, provider, metadata };
     if (!spindle.permissions.has("cors_proxy"))
-      return connection;
+      return { ...connection, canPreviewInputs: false };
     const cached = await spindle.userStorage.getJson(inputImagesPath(id), { userId, fallback: null });
     return cached && cached.apiUrl === api_url ? { ...connection, inputImages: cached.files } : connection;
   })) };
 }
-async function refreshInputImages(userId, connectionId, workflowId) {
+async function inputWorkflow(userId, connectionId, workflowId) {
   if (!spindle.permissions.has("image_gen"))
     throw new Error("Grant QuickGen the Image Generation permission in Spindle.");
   if (!spindle.permissions.has("cors_proxy"))
-    throw new Error("A Lumiverse admin must grant QuickGen the CORS Proxy permission to refresh ComfyUI images.");
+    throw new Error("A Lumiverse admin must grant QuickGen the CORS Proxy permission to preview or refresh ComfyUI images.");
   if (typeof connectionId !== "string" || typeof workflowId !== "string")
     throw new Error("Choose a ComfyUI connection and workflow.");
   const connection = await spindle.imageGen.getConnection(connectionId, userId);
@@ -292,6 +292,27 @@ async function refreshInputImages(userId, connectionId, workflowId) {
   if (!fieldControls(workflow).some((field) => field.inputImage))
     throw new Error("This workflow has no Load Image input exposed as a custom field.");
   const baseUrl = (connection.api_url || "http://localhost:8188").replace(/\/+$/, "");
+  return { baseUrl, connection, workflow };
+}
+async function previewInputImage(userId, connectionId, workflowId, key, file) {
+  const { baseUrl, connection, workflow } = await inputWorkflow(userId, connectionId, workflowId);
+  const cached = await spindle.userStorage.getJson(inputImagesPath(connection.id), { userId, fallback: null });
+  const files = cached && cached.apiUrl === connection.api_url ? cached.files : undefined;
+  const field = fieldControls(workflow, files).find((entry) => entry.inputImage && entry.key === key);
+  if (typeof file !== "string" || !field?.options.includes(file))
+    throw new Error("Refresh ComfyUI images to update this list.");
+  const parts = file.replaceAll("\\", "/").split("/");
+  if (parts.some((part) => !part || part === "." || part === ".." || /[:\x00-\x1f]/.test(part)) || /\[(?:input|output|temp)\]$/i.test(file))
+    throw new Error("Unsupported ComfyUI input path.");
+  const filename = encodeURIComponent(parts.pop());
+  const subfolder = encodeURIComponent(parts.join("/"));
+  const response = await spindle.cors(`${baseUrl}/view?type=input&filename=${filename}&subfolder=${subfolder}&preview=jpeg%3B55`, { responseType: "arraybuffer", mediaType: "image" }).catch(() => null);
+  if (response?.status !== 200 || response.encoding !== "base64" || !/^image\/jpeg(?:;|$)/i.test(response.headers?.["content-type"] ?? "") || !response.body || response.body.length > 2000000)
+    throw new Error("Preview unavailable. Try refreshing ComfyUI images.");
+  return "data:image/jpeg;base64," + response.body;
+}
+async function refreshInputImages(userId, connectionId, workflowId) {
+  const { baseUrl, connection } = await inputWorkflow(userId, connectionId, workflowId);
   const response = await spindle.cors(`${baseUrl}/object_info/LoadImage`, { headers: { "Cache-Control": "no-cache" } }).catch(() => {
     throw new Error("Could not reach ComfyUI to refresh its input images.");
   });
@@ -508,7 +529,7 @@ async function start(userId, raw, chatId) {
     throw error;
   }
 }
-spindle.onFrontendMessage(async (payload, userId) => {
+spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
   const message = payload;
   if (!userId || !message?.type?.startsWith("qg_") || !message.requestId)
     return;
@@ -544,6 +565,10 @@ spindle.onFrontendMessage(async (payload, userId) => {
       case "qg_source_image":
         result = await sourceImage(message.imageId, userId);
         break;
+      case "qg_preview_input_image":
+        result = await previewInputImage(userId, message.connectionId, message.workflowId, message.fieldKey, message.filename);
+        spindle.sendToFrontend({ requestId: message.requestId, ok: true, result }, userId, { frontendSessionId });
+        return;
       case "qg_refresh_input_images":
         result = await refreshInputImages(userId, message.connectionId, message.workflowId);
         break;

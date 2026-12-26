@@ -1,114 +1,4 @@
-// QuickGen 0.3.0 — generated from src/.
-
-// src/image-picker.ts
-var prefix = "image_browser:picker:";
-var requester = "quick_gen";
-function imagePicker(ctx, uid, lookup, changed) {
-  let available = false;
-  let pending;
-  const emit = (event, data = {}) => ctx.events.emit?.(prefix + event, { version: 1, requester, ...data });
-  function finish(selection, asset, error) {
-    if (selection !== pending)
-      return;
-    clearTimeout(selection.timer);
-    pending = undefined;
-    if (error)
-      selection.reject(error);
-    else
-      selection.resolve(asset);
-    changed();
-  }
-  function cancel(error) {
-    const selection = pending;
-    if (!selection)
-      return;
-    finish(selection, undefined, error);
-    if (!selection.validating) {
-      try {
-        emit("cancel", { requestId: selection.requestId });
-      } catch {}
-    }
-  }
-  function availability(value) {
-    available = value;
-    if (!value && pending)
-      cancel();
-    else
-      changed();
-  }
-  const off = [
-    ctx.events.on(prefix + "availability", (payload) => {
-      const event = payload;
-      if (event?.provider !== "image_browser" || event.version !== 1)
-        return;
-      availability(event.available === true && (!Array.isArray(event.requesters) || event.requesters.includes(requester)));
-    }),
-    ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (payload) => {
-      if (payload?.identifier === "image_browser")
-        availability(false);
-    }),
-    ctx.events.on(prefix + "result", (payload) => {
-      const event = payload;
-      const selection = pending;
-      if (!selection || selection.validating || event?.provider !== "image_browser" || event.version !== 1 || event.requester !== requester || event.requestId !== selection.requestId)
-        return;
-      clearTimeout(selection.timer);
-      if (event.status === "opened")
-        return;
-      if (event.status === "error")
-        return finish(selection, undefined, new Error(event.error || "Image Browser could not open."));
-      if (event.status !== "selected" || ctx.getActiveChat().chatId !== selection.chatId)
-        return finish(selection);
-      selection.validating = true;
-      changed();
-      lookup(event.imageId).then((asset) => {
-        if (pending === selection)
-          finish(selection, ctx.getActiveChat().chatId === selection.chatId ? asset : undefined);
-      }, (error) => finish(selection, undefined, error));
-    })
-  ];
-  return {
-    probe() {
-      availability(false);
-      emit("probe");
-    },
-    get busy() {
-      return !!pending;
-    },
-    get validating() {
-      return !!pending?.validating;
-    },
-    update(button, hint) {
-      button.disabled = !available || !!pending;
-      button.title = available ? "Choose one source image" : "Image Browser extension required";
-      hint.textContent = !available ? "Image Browser extension v0.1.9 or later must be enabled with Images permission." : pending?.validating ? "Loading selected image…" : pending ? "Choose one image in Image Browser." : "Browse all stored images, including uploads.";
-    },
-    async pick(source) {
-      if (!available || pending)
-        return;
-      const requestId = uid();
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
-          available = false;
-          cancel(new Error("Image Browser did not open. Enable Image Browser v0.1.9 or later, then refresh QuickGen."));
-        }, 3000);
-        pending = { requestId, chatId: ctx.getActiveChat().chatId, timer, validating: false, resolve, reject };
-        changed();
-        try {
-          emit("request", { requestId, ...source && !["none", "last"].includes(source) ? { selectedImageId: source } : {} });
-        } catch (error) {
-          cancel(new Error(String(error)));
-        }
-      });
-    },
-    cancel,
-    destroy() {
-      for (const unsubscribe of off)
-        unsubscribe?.();
-      cancel();
-    }
-  };
-}
+// QuickGen 0.3.1 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -224,7 +114,7 @@ function workflowSelectors(panel, step, catalog, changeWorkflow) {
   panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
   panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
 }
-function workflowFields(step, connection, workflow, changed) {
+function workflowFields(step, connection, workflow, changed, gallery) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
   const fields = el("details");
   fields.open = true;
@@ -263,7 +153,28 @@ function workflowFields(step, connection, workflow, changed) {
     }
     if (field.semantic === "init_image" && step.source !== "none")
       (node.querySelector("select") ?? node).disabled = true;
-    fields.append(control(field.label, node));
+    const label = control(field.label, node);
+    const dropdown = node.querySelector("select");
+    if (field.inputImage && dropdown) {
+      const row = el("div", "", "qg-load-image");
+      const button = el("button", "", "qg-preview-button");
+      button.type = "button";
+      button.title = connection?.canPreviewInputs === false ? "Grant QuickGen the CORS Proxy permission to preview ComfyUI images" : dropdown.disabled ? "A source image overrides this input" : !field.options.length ? "No input images to preview" : "Preview ComfyUI input images";
+      button.setAttribute("aria-label", button.title + " for " + field.label);
+      button.setAttribute("aria-haspopup", "dialog");
+      button.disabled = dropdown.disabled || !field.options.length || connection?.canPreviewInputs === false;
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("d", "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 4 4 4-5 5 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0");
+      svg.append(path);
+      button.append(svg);
+      button.onclick = () => gallery.open(step, field, dropdown, button, update);
+      row.append(label, button);
+      fields.append(row);
+    } else
+      fields.append(label);
   }
   return { fields, controls };
 }
@@ -284,6 +195,259 @@ function runOptions(advanced, step, kind, workflow, changed) {
     changed();
   };
   advanced.append(control("Generation timeout · seconds", timeout));
+}
+
+// src/input-gallery.ts
+var pageSize = 12;
+function inputGallery(ctx, request, failed) {
+  let active;
+  function open(step, field, select, trigger, apply) {
+    if (active || select.disabled || !field.options.length)
+      return;
+    try {
+      active = ctx.ui.showModal({ title: "ComfyUI input images", width: 760, maxHeight: 830 });
+    } catch (error) {
+      failed(error);
+      return;
+    }
+    const modal = active;
+    const filenames = field.options;
+    let chosen = filenames.includes(select.value) ? select.value : "";
+    let page = Math.max(0, Math.floor(filenames.indexOf(chosen) / pageSize));
+    const root = el("div", "", "qg qg-gallery");
+    const search = el("input");
+    search.type = "search";
+    search.placeholder = "Search filenames and folders";
+    search.setAttribute("aria-label", search.placeholder);
+    const grid = el("div", "", "qg-gallery-grid");
+    const status = el("small");
+    status.setAttribute("role", "status");
+    const previous = el("button", "Previous");
+    const next = el("button", "Next");
+    const pageInfo = el("small");
+    const pages = el("div", "", "qg-gallery-pages");
+    pages.append(previous, pageInfo, next);
+    const actions = el("div", "", "qg-gallery-actions");
+    const selected = el("small");
+    const cancel = el("button", "Cancel");
+    const use = el("button", "Use image", "qg-primary");
+    actions.append(selected, cancel, use);
+    root.append(search, pages, status, grid, actions);
+    modal.root.append(root);
+    modal.onDismiss(() => {
+      active = undefined;
+      queue = [];
+      if (trigger.isConnected)
+        trigger.focus({ preventScroll: true });
+    });
+    cancel.onclick = () => modal.dismiss();
+    root.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        event.preventDefault();
+        modal.dismiss();
+      }
+    };
+    use.onclick = () => {
+      if (active !== modal || !chosen || !select.isConnected || select.disabled)
+        return;
+      modal.dismiss();
+      select.value = chosen;
+      apply(chosen);
+    };
+    let queue = [];
+    let running = 0;
+    function load() {
+      while (active === modal && running < 3 && queue.length) {
+        const { filename, frame } = queue.shift();
+        running++;
+        request("qg_preview_input_image", {
+          connectionId: step.connectionId,
+          workflowId: step.workflowId,
+          fieldKey: field.key,
+          filename
+        }).then((src) => {
+          if (!grid.contains(frame) || active !== modal)
+            return;
+          const image = el("img");
+          image.alt = "";
+          image.decoding = "async";
+          image.onerror = () => {
+            frame.textContent = "Preview unavailable";
+          };
+          image.src = src;
+          frame.replaceChildren(image);
+        }).catch((error) => {
+          if (!grid.contains(frame) || active !== modal)
+            return;
+          frame.textContent = "Preview unavailable";
+          status.textContent = error instanceof Error ? error.message : "Could not load previews.";
+        }).finally(() => {
+          running--;
+          load();
+        });
+      }
+    }
+    function highlight() {
+      for (const tile of grid.querySelectorAll("button"))
+        tile.setAttribute("aria-pressed", String(tile.value === chosen));
+      selected.textContent = chosen || "Select an image";
+      use.disabled = !chosen;
+    }
+    function render() {
+      const query = search.value.trim().toLowerCase();
+      const matches = query ? filenames.filter((file) => file.toLowerCase().includes(query)) : filenames;
+      const total = Math.ceil(matches.length / pageSize);
+      previous.disabled = page === 0;
+      next.disabled = page + 1 >= total;
+      pages.hidden = total < 2;
+      pageInfo.textContent = `${page + 1} / ${total}`;
+      status.textContent = matches.length ? `${matches.length} image${matches.length === 1 ? "" : "s"}` : "No matching images";
+      queue = [];
+      grid.replaceChildren();
+      grid.scrollTop = 0;
+      for (const filename of matches.slice(page * pageSize, (page + 1) * pageSize)) {
+        const tile = el("button");
+        tile.title = tile.value = filename;
+        tile.setAttribute("aria-label", filename);
+        const frame = el("span", "Loading…");
+        tile.append(frame, el("small", filename));
+        tile.onclick = () => {
+          chosen = filename;
+          highlight();
+        };
+        grid.append(tile);
+        queue.push({ filename, frame });
+      }
+      highlight();
+      load();
+    }
+    search.oninput = () => {
+      page = 0;
+      render();
+    };
+    previous.onclick = () => {
+      page--;
+      render();
+    };
+    next.onclick = () => {
+      page++;
+      render();
+    };
+    render();
+    search.focus({ preventScroll: true });
+  }
+  return { open, close: () => active?.dismiss() };
+}
+
+// src/image-picker.ts
+var prefix = "image_browser:picker:";
+var requester = "quick_gen";
+function imagePicker(ctx, uid, lookup, changed) {
+  let available = false;
+  let pending;
+  const emit = (event, data = {}) => ctx.events.emit?.(prefix + event, { version: 1, requester, ...data });
+  function finish(selection, asset, error) {
+    if (selection !== pending)
+      return;
+    clearTimeout(selection.timer);
+    pending = undefined;
+    if (error)
+      selection.reject(error);
+    else
+      selection.resolve(asset);
+    changed();
+  }
+  function cancel(error) {
+    const selection = pending;
+    if (!selection)
+      return;
+    finish(selection, undefined, error);
+    if (!selection.validating) {
+      try {
+        emit("cancel", { requestId: selection.requestId });
+      } catch {}
+    }
+  }
+  function availability(value) {
+    available = value;
+    if (!value && pending)
+      cancel();
+    else
+      changed();
+  }
+  const off = [
+    ctx.events.on(prefix + "availability", (payload) => {
+      const event = payload;
+      if (event?.provider !== "image_browser" || event.version !== 1)
+        return;
+      availability(event.available === true && (!Array.isArray(event.requesters) || event.requesters.includes(requester)));
+    }),
+    ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (payload) => {
+      if (payload?.identifier === "image_browser")
+        availability(false);
+    }),
+    ctx.events.on(prefix + "result", (payload) => {
+      const event = payload;
+      const selection = pending;
+      if (!selection || selection.validating || event?.provider !== "image_browser" || event.version !== 1 || event.requester !== requester || event.requestId !== selection.requestId)
+        return;
+      clearTimeout(selection.timer);
+      if (event.status === "opened")
+        return;
+      if (event.status === "error")
+        return finish(selection, undefined, new Error(event.error || "Image Browser could not open."));
+      if (event.status !== "selected" || ctx.getActiveChat().chatId !== selection.chatId)
+        return finish(selection);
+      selection.validating = true;
+      changed();
+      lookup(event.imageId).then((asset) => {
+        if (pending === selection)
+          finish(selection, ctx.getActiveChat().chatId === selection.chatId ? asset : undefined);
+      }, (error) => finish(selection, undefined, error));
+    })
+  ];
+  return {
+    probe() {
+      availability(false);
+      emit("probe");
+    },
+    get busy() {
+      return !!pending;
+    },
+    get validating() {
+      return !!pending?.validating;
+    },
+    update(button, hint) {
+      button.disabled = !available || !!pending;
+      button.title = available ? "Choose one source image" : "Image Browser extension required";
+      hint.textContent = !available ? "Image Browser extension v0.1.9 or later must be enabled with Images permission." : pending?.validating ? "Loading selected image…" : pending ? "Choose one image in Image Browser." : "Browse all stored images, including uploads.";
+    },
+    async pick(source) {
+      if (!available || pending)
+        return;
+      const requestId = uid();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          available = false;
+          cancel(new Error("Image Browser did not open. Enable Image Browser v0.1.9 or later, then refresh QuickGen."));
+        }, 3000);
+        pending = { requestId, chatId: ctx.getActiveChat().chatId, timer, validating: false, resolve, reject };
+        changed();
+        try {
+          emit("request", { requestId, ...source && !["none", "last"].includes(source) ? { selectedImageId: source } : {} });
+        } catch (error) {
+          cancel(new Error(String(error)));
+        }
+      });
+    },
+    cancel,
+    destroy() {
+      for (const unsubscribe of off)
+        unsubscribe?.();
+      cancel();
+    }
+  };
 }
 
 // src/progress.ts
@@ -385,7 +549,9 @@ function portraitDialog(ctx, request, uid) {
     let referencePrompt = typeof restored?.prompt === "string" ? restored.prompt : portraitReferencePrompt;
     let reference;
     let updatePicker = () => {};
-    const positiveText = () => step.source === "none" ? description : referencePrompt;
+    let referenceMode = false;
+    const positiveText = () => referenceMode ? referencePrompt : description;
+    const gallery = inputGallery(ctx, request, failed);
     const drafts = new Map;
     const key = (value) => JSON.stringify([value.connectionId, value.workflowId]);
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId;
@@ -410,6 +576,7 @@ function portraitDialog(ctx, request, uid) {
         if (modal !== next || active !== session)
           return;
         active = undefined;
+        gallery.close();
         picker.destroy();
         stopJob();
         reply("cancelled");
@@ -501,6 +668,7 @@ function portraitDialog(ctx, request, uid) {
       render();
     }
     function render() {
+      gallery.close();
       form.replaceChildren();
       const { catalog } = data;
       const connection = catalog.connections.find((c) => c.id === step.connectionId);
@@ -513,24 +681,39 @@ function portraitDialog(ctx, request, uid) {
       step.source = usingReference ? referenceId : "none";
       const positive = el("textarea");
       positive.rows = 4;
-      positive.value = positiveText();
-      positive.placeholder = usingReference ? "Describe how to use the reference image." : "Enter visible character details to generate a portrait.";
+      const reset = el("button");
+      reset.type = "button";
+      const promptControl = control("", positive);
+      const imageFields = fieldControls(workflow, connection?.inputImages).filter((field) => field.inputImage);
+      function syncPrompt() {
+        referenceMode = usingReference || imageFields.some((field) => {
+          const value = step.fields[field.key] ?? field.value;
+          if (typeof value !== "string" || !value.trim())
+            return false;
+          if (connection?.inputImages !== undefined || field.options.length)
+            return field.options.includes(value);
+          return true;
+        });
+        positive.value = positiveText();
+        positive.placeholder = referenceMode ? "Describe how to use the reference image." : "Enter visible character details to generate a portrait.";
+        promptControl.firstElementChild.textContent = referenceMode ? "Positive prompt · reference" : "Positive prompt · character";
+        reset.textContent = referenceMode ? "Reset to default" : "Reset from SCE";
+      }
       function editPrompt(value) {
-        if (usingReference)
+        if (referenceMode)
           referencePrompt = value;
         else
           description = value;
         validate();
       }
       positive.oninput = () => editPrompt(positive.value);
-      const reset = el("button", usingReference ? "Reset to default" : "Reset from SCE");
-      reset.type = "button";
       reset.onclick = () => {
-        positive.value = usingReference ? portraitReferencePrompt : prompt;
+        positive.value = referenceMode ? portraitReferencePrompt : prompt;
         editPrompt(positive.value);
         positive.focus();
       };
-      form.append(reset, control(usingReference ? "Positive prompt · reference" : "Positive prompt · character", positive));
+      syncPrompt();
+      form.append(reset, promptControl);
       const framing = el("textarea");
       framing.value = composition;
       framing.oninput = () => {
@@ -607,7 +790,12 @@ function portraitDialog(ctx, request, uid) {
           validate();
         };
       }
-      const { fields, controls } = workflowFields(step, connection, workflow, () => {});
+      const { fields, controls } = workflowFields(step, connection, workflow, (imageChanged) => {
+        if (imageChanged) {
+          syncPrompt();
+          validate();
+        }
+      }, gallery);
       if (connection && workflow && controls.some((field) => field.inputImage)) {
         const refresh = el("button", "Refresh ComfyUI images");
         refresh.type = "button";
@@ -652,6 +840,7 @@ function portraitDialog(ctx, request, uid) {
         input.reportValidity();
         return;
       }
+      gallery.close();
       try {
         mount(true);
       } catch (reason) {
@@ -678,8 +867,8 @@ function portraitDialog(ctx, request, uid) {
         reply("selected", {
           imageId: result.imageId,
           editedPrompt: description,
-          ...step.source !== "none" && { reference: {
-            imageId: step.source,
+          ...referenceMode && { reference: {
+            ...step.source !== "none" && { imageId: step.source },
             prompt: referencePrompt,
             connectionId: step.connectionId,
             workflowId: step.workflowId
@@ -711,7 +900,7 @@ function portraitDialog(ctx, request, uid) {
           return;
       }
       loading = false;
-      const last = referenceId && restored ? restored : data.preferences[0];
+      const last = restored ?? data.preferences[0];
       choose(last?.connectionId ?? "", last?.workflowId ?? "");
       form.querySelector("textarea")?.focus({ preventScroll: true });
     }).catch(failed);
@@ -781,6 +970,22 @@ var styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
+.qg-load-image {display:flex; align-items:flex-end; gap:6px; margin-bottom:16px; min-width:0}
+.qg-load-image label {min-width:0; flex:1; margin:0}
+.qg .qg-preview-button {display:grid; place-items:center; padding:8px; height:38px; width:38px}
+.qg-preview-button svg {width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round}
+.qg.qg-gallery {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; padding:0; max-width:none}
+.qg-gallery-pages:not([hidden]),.qg-gallery-actions {display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+.qg-gallery>small,.qg-gallery-grid,.qg-gallery-actions {grid-column:1/-1}
+.qg-gallery-grid {display:grid; grid-template-columns:repeat(auto-fill,minmax(min(138px,100%),1fr)); gap:9px; overflow:auto; max-height:55vh; padding:3px}
+.qg-gallery-grid button {display:grid; gap:6px; padding:5px; min-width:0; grid-template-columns:minmax(0,1fr)}
+.qg-gallery-grid button[aria-pressed=true] {border-color:var(--lumiverse-primary,#a78bfa); box-shadow:0 0 0 2px var(--lumiverse-primary,#a78bfa); background:var(--lumiverse-primary-010)}
+.qg-gallery-grid button span {position:relative; display:grid; place-items:center; aspect-ratio:1; background:var(--lumiverse-fill-subtle); border-radius:5px; font-size:11px; white-space:normal; overflow:hidden}
+.qg-gallery-grid img {position:absolute; inset:0; width:100%; height:100%; min-height:0; object-fit:contain}
+.qg-gallery-grid small {overflow:hidden; text-overflow:ellipsis}
+.qg-gallery-actions {border-top:1px solid var(--qg-border); padding-top:12px; justify-content:flex-end}
+.qg-gallery-actions small {flex:1 1 130px; overflow-wrap:anywhere}
+@media(max-width:540px) {.qg-gallery>input,.qg-gallery-pages {grid-column:1/-1} .qg-gallery-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
 .qg.qg-portrait {padding:0; max-width:none}
 .qg-portrait fieldset {border:0; margin:0; padding:0; min-width:0}
 .qg-portrait fieldset>button {float:right; padding:0; min-height:0; font-size:12px; border:0; color:var(--lumiverse-primary)}
@@ -849,6 +1054,7 @@ function setup(ctx) {
     });
   }
   const progress = generationProgress(ctx);
+  const gallery = inputGallery(ctx, request, showError);
   const portraits = portraitDialog(ctx, request, uid);
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload;
@@ -1040,7 +1246,7 @@ function setup(ctx) {
       if (step.source !== "none")
         panel.append(el("small", "The source image override replaces the workflow’s Load Image value."));
     }
-    const { fields, controls } = workflowFields(step, connection, workflow, changed);
+    const { fields, controls } = workflowFields(step, connection, workflow, changed, gallery);
     if (connection && workflow && controls.some((field) => field.inputImage)) {
       const refreshImages = button(refreshingInputImages ? "Refreshing ComfyUI images…" : "Refresh ComfyUI images", async () => {
         if (refreshingInputImages)
@@ -1254,6 +1460,7 @@ function setup(ctx) {
   function render() {
     if (disposed)
       return;
+    gallery.close();
     browserButton = undefined;
     browserHint = undefined;
     root.replaceChildren();
@@ -1306,11 +1513,13 @@ function setup(ctx) {
   }
   const offChat = ctx.events.on("CHAT_SWITCHED", () => {
     portraits.chatChanged();
+    gallery.close();
     picker.cancel();
     renderStatus();
   });
   const offChatState = ctx.state?.subscribe("chat.active", () => {
     portraits.chatChanged();
+    gallery.close();
     picker.cancel();
     renderStatus();
   });
@@ -1326,6 +1535,7 @@ function setup(ctx) {
   return () => {
     disposed = true;
     progress.clear();
+    gallery.close();
     portraits.destroy();
     picker.destroy();
     clearTimeout(saveTimer);

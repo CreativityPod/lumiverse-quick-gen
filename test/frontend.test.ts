@@ -120,7 +120,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
   expect(root.querySelectorAll('.qg-step')).toHaveLength(1)
   const buttons = [...root.querySelectorAll('button')]
   expect(buttons.map((button) => button.textContent)).toEqual([
-    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['Refresh ComfyUI images'] : []), 'Generate video',
+    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['', 'Refresh ComfyUI images'] : []), 'Generate video',
   ])
   const imageLabels = [...root.querySelectorAll('label')].filter((label) => label.textContent?.startsWith('image ·'))
   expect(imageLabels).toHaveLength(custom ? 1 : 0)
@@ -147,6 +147,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
     if (custom) {
       const overridden = [...root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('image ·'))!.querySelector<HTMLInputElement | HTMLSelectElement>(dropdown ? 'select' : 'input')!
       expect(overridden.disabled).toBe(true)
+      if (dropdown) expect(root.querySelector<HTMLButtonElement>('.qg-preview-button')!.disabled).toBe(true)
     }
     const resetSource = [...root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('Source image override'))!.querySelector('select')!
     resetSource.value = 'none'; resetSource.dispatchEvent(new dom.window.Event('change'))

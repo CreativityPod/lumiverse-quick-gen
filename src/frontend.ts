@@ -1,3 +1,4 @@
+import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { portraitDialog } from './portrait'
 import { generationProgress } from './progress'
@@ -44,6 +45,7 @@ export function setup(ctx: SpindleFrontendContext) {
     })
   }
   const progress = generationProgress(ctx)
+  const gallery = inputGallery(ctx, request, showError)
   const portraits = portraitDialog(ctx, request, uid)
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload as { type?: string; job?: Job; requestId?: string; ok?: boolean; result?: unknown; error?: string }
@@ -195,7 +197,7 @@ export function setup(ctx: SpindleFrontendContext) {
       updateBrowserControl()
       if (step.source !== 'none') panel.append(el('small', 'The source image override replaces the workflow’s Load Image value.'))
     }
-    const { fields, controls } = workflowFields(step, connection, workflow, changed)
+    const { fields, controls } = workflowFields(step, connection, workflow, changed, gallery)
     if (connection && workflow && controls.some((field) => field.inputImage)) {
       const refreshImages = button(refreshingInputImages ? 'Refreshing ComfyUI images…' : 'Refresh ComfyUI images', async () => {
         if (refreshingInputImages) return
@@ -347,6 +349,7 @@ export function setup(ctx: SpindleFrontendContext) {
   }
   function render() {
     if (disposed) return
+    gallery.close()
     browserButton = undefined; browserHint = undefined
     root.replaceChildren()
     root.append(el('h2', 'QuickGen'), el('p', 'Choose an existing ComfyUI workflow, Main Preset, and field values. Generate one image or video at a time.'))
@@ -379,14 +382,15 @@ export function setup(ctx: SpindleFrontendContext) {
     render()
     if (selectedDefault && state.selectedSource?.id !== step.source) loadSelectedSource(step)
   }
-  const offChat = ctx.events.on('CHAT_SWITCHED', () => { portraits.chatChanged(); picker.cancel(); renderStatus() })
-  const offChatState = ctx.state?.subscribe('chat.active', () => { portraits.chatChanged(); picker.cancel(); renderStatus() })
+  const offChat = ctx.events.on('CHAT_SWITCHED', () => { portraits.chatChanged(); gallery.close(); picker.cancel(); renderStatus() })
+  const offChatState = ctx.state?.subscribe('chat.active', () => { portraits.chatChanged(); gallery.close(); picker.cancel(); renderStatus() })
   const offConnections = ctx.events.on('IMAGE_GEN_CONNECTION_CHANGED', () => { if (savedLabel) savedLabel.textContent = 'Connections changed · click Refresh' })
   render()
   void refresh().catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); render() })
   return () => {
     disposed = true
     progress.clear()
+    gallery.close()
     portraits.destroy()
     picker.destroy()
     clearTimeout(saveTimer)

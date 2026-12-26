@@ -29,6 +29,22 @@ export const styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
+.qg-load-image {display:flex; align-items:flex-end; gap:6px; margin-bottom:16px; min-width:0}
+.qg-load-image label {min-width:0; flex:1; margin:0}
+.qg .qg-preview-button {display:grid; place-items:center; padding:8px; height:38px; width:38px}
+.qg-preview-button svg {width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round}
+.qg.qg-gallery {display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; padding:0; max-width:none}
+.qg-gallery-pages:not([hidden]),.qg-gallery-actions {display:flex; gap:8px; align-items:center; flex-wrap:wrap}
+.qg-gallery>small,.qg-gallery-grid,.qg-gallery-actions {grid-column:1/-1}
+.qg-gallery-grid {display:grid; grid-template-columns:repeat(auto-fill,minmax(min(138px,100%),1fr)); gap:9px; overflow:auto; max-height:55vh; padding:3px}
+.qg-gallery-grid button {display:grid; gap:6px; padding:5px; min-width:0; grid-template-columns:minmax(0,1fr)}
+.qg-gallery-grid button[aria-pressed=true] {border-color:var(--lumiverse-primary,#a78bfa); box-shadow:0 0 0 2px var(--lumiverse-primary,#a78bfa); background:var(--lumiverse-primary-010)}
+.qg-gallery-grid button span {position:relative; display:grid; place-items:center; aspect-ratio:1; background:var(--lumiverse-fill-subtle); border-radius:5px; font-size:11px; white-space:normal; overflow:hidden}
+.qg-gallery-grid img {position:absolute; inset:0; width:100%; height:100%; min-height:0; object-fit:contain}
+.qg-gallery-grid small {overflow:hidden; text-overflow:ellipsis}
+.qg-gallery-actions {border-top:1px solid var(--qg-border); padding-top:12px; justify-content:flex-end}
+.qg-gallery-actions small {flex:1 1 130px; overflow-wrap:anywhere}
+@media(max-width:540px) {.qg-gallery>input,.qg-gallery-pages {grid-column:1/-1} .qg-gallery-grid {grid-template-columns:repeat(2,minmax(0,1fr))}}
 .qg.qg-portrait {padding:0; max-width:none}
 .qg-portrait fieldset {border:0; margin:0; padding:0; min-width:0}
 .qg-portrait fieldset>button {float:right; padding:0; min-height:0; font-size:12px; border:0; color:var(--lumiverse-primary)}

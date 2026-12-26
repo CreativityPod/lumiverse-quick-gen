@@ -33,6 +33,11 @@ async function harness(canReadImages = false) {
       workflow_api_json: { ...config.workflow_api_json, '4': { class_type: 'LoadImage', inputs: { image: 'original.png' } } },
       field_mappings: [...config.field_mappings, ...['custom', 'init_image'].map(mappedAs => ({ nodeId: '4', fieldName: 'image', mappedAs }))],
     } },
+    { id: 'files', name: 'Comfy files', config: {
+      workflow_api_json: { ...config.workflow_api_json, '7': { class_type: 'LoadImage', inputs: { image: 'old.png' } } },
+      field_mappings: [...config.field_mappings, { nodeId: '7', fieldName: 'image', mappedAs: 'custom' }],
+      field_options: { '7:image': Array.from({ length: 14 }, (_, i) => 'sample-' + i + '.png') },
+    } },
     { id: 'portrait', name: 'Portrait', config: {
       workflow_api_json: { ...config.workflow_api_json, '3': { class_type: 'CLIPTextEncode', inputs: { text: 'default' } } },
       field_mappings: [...config.field_mappings, { nodeId: '3', fieldName: 'text', mappedAs: 'negative_prompt' }],
@@ -40,8 +45,10 @@ async function harness(canReadImages = false) {
   ]
   const selection = { kind: 'image', outputTarget: 'chat_attachment', step: { ...emptyStep('image'), prompt: 'Drawer', connectionId: 'conn', workflowId: 'default' } }
   const storage = new Map<string, any>([['selection.json', selection]])
+  const connection = { id: 'conn', name: 'ComfyUI', provider: 'comfyui', metadata: { comfyui_workflows: workflows } }
   ;(globalThis as any).spindle = {
-    permissions: { has: (permission: string) => permission === 'image_gen' || (canReadImages && permission === 'images') },
+    permissions: { has: (permission: string) => permission === 'image_gen' || permission === 'cors_proxy' || (canReadImages && permission === 'images') },
+    cors: async () => ({ status: 200, encoding: 'base64', body: '/9j/AA==', headers: { 'content-type': 'image/jpeg' } }),
     images: {
       list: async () => ({ data: [] }),
       get: async (id: string, options: { userId: string }) => id === 'missing' || options.userId !== 'alice' ? null
@@ -53,7 +60,8 @@ async function harness(canReadImages = false) {
     },
     imageGen: {
       getPromptPresets: async () => ({ activeId: 'main', activeConnectionId: 'conn', presets: [{ id: 'main', name: 'Main', mode: 'parsed_custom' }] }),
-      listConnections: async () => [{ id: 'conn', name: 'ComfyUI', provider: 'comfyui', metadata: { comfyui_workflows: workflows } }],
+      listConnections: async () => [connection],
+      getConnection: async () => connection,
       cancelNative: async (job: string) => { cancelled.push(job); return true },
       generateNative: async (input: any) => {
         calls.push(input)
@@ -250,8 +258,11 @@ test('reference confirmation swaps drafts, overrides the workflow file and resto
     expect(button('Image Browser').disabled).toBe(true)
     announce()
     expect(button('Image Browser').disabled).toBe(false)
+    expect(positive().value).toBe(portraitReferencePrompt)
+    edit(file(), '')
     await pick()
     expect(positive().value).toBe('Edited details')
+    edit(file(), 'original.png')
     edit(document.querySelectorAll<HTMLTextAreaElement>('article textarea')[1]!, 'Upper body')
     await pick('first')
     expect(positive().value).toBe(portraitReferencePrompt)
@@ -287,15 +298,18 @@ test('reference confirmation swaps drafts, overrides the workflow file and resto
     expect(document.querySelector('article')?.textContent).toContain('second.png')
     button('Clear').click()
     expect(file().disabled).toBe(false)
-    expect(positive().value).toBe('Edited details')
+    expect(positive().value).toBe(reference.prompt)
     button('Generate image').click()
     await Bun.sleep(1)
     expect(calls[1].source_image_id).toBeUndefined()
     expect(calls[1].parameters.comfyui_field_values.init_image).toBe('original.png')
     finish()
     await Bun.sleep(1)
-    expect(results.at(-1).reference).toBeUndefined()
+    expect(results.at(-1).reference.prompt).toBe(reference.prompt)
+    expect(results.at(-1).reference.imageId).toBeUndefined()
     await open('Mira', '')
+    expect(positive().value).toBe(portraitReferencePrompt)
+    edit(file(), '')
     expect(positive().value).toBe('')
     expect(button('Generate image').disabled).toBe(true)
     announce()
@@ -330,5 +344,64 @@ test('missing QuickGen Images permission leaves text generation available', asyn
     h.announce()
     expect(h.button('Image Browser').disabled).toBe(true)
     expect(h.button('Generate image').disabled).toBe(false)
+  } finally { h.cleanup() }
+})
+
+test('drawer and portrait galleries select the intended LoadImage and keep separate choices', async () => {
+  const h = await harness()
+  const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!.click()
+  const menu = (root: string) => document.querySelector<HTMLSelectElement>(root + ' .qg-load-image select')!
+  try {
+    h.edit(h.drawer.querySelectorAll('select')[1]!, 'files')
+    click('main .qg-preview-button')
+    await Bun.sleep(5)
+    expect(document.querySelectorAll('.qg-gallery-grid img')).toHaveLength(12)
+    click('.qg-gallery-pages button:last-child')
+    expect(document.querySelectorAll('.qg-gallery-grid button')).toHaveLength(2)
+    click('.qg-gallery-grid button:last-child')
+    click('.qg-gallery-actions button:last-child')
+    await Bun.sleep(1)
+    expect(menu('main').value).toBe('sample-13.png')
+    expect(h.storage.get('selection.json').step.fields['7:image']).toBe('sample-13.png')
+    click('main .qg-preview-button')
+    expect(document.querySelector<HTMLButtonElement>('.qg-gallery-grid [aria-pressed=true]')!.value).toBe('sample-13.png')
+    click('.qg-gallery-grid button:first-child')
+    click('.qg-gallery-actions button:first-of-type')
+    expect(menu('main').value).toBe('sample-13.png')
+
+    await h.open('Ada', 'Profile')
+    h.edit(h.workflow(), 'files')
+    expect(h.positive().value).toBe('Profile')
+    expect(h.button('Image Browser')).toBeUndefined()
+    click('.qg-portrait .qg-preview-button')
+    const search = document.querySelector<HTMLInputElement>('.qg-gallery input')!
+    search.value = 'SAMPLE-6'
+    search.dispatchEvent(new document.defaultView!.Event('input'))
+    expect(document.querySelectorAll('.qg-gallery-grid button')).toHaveLength(1)
+    click('.qg-gallery-grid button')
+    click('.qg-gallery-actions button:last-child')
+    expect(menu('.qg-portrait').value).toBe('sample-6.png')
+    expect(h.positive().value).toBe(portraitReferencePrompt)
+    h.edit(h.positive(), 'Keep freckles')
+    h.edit(menu('.qg-portrait'), 'sample-7.png')
+    expect(h.positive().value).toBe('Keep freckles')
+    h.edit(h.workflow(), 'default')
+    expect(h.positive().value).toBe('Profile')
+    h.edit(h.workflow(), 'files')
+    h.button('Generate image').click()
+    await Bun.sleep(1)
+    expect(h.calls[0].prompt).toEndWith('Keep freckles')
+    expect(h.calls[0].source_image_id).toBeUndefined()
+    expect(h.calls[0].parameters.comfyui_field_values.custom).toMatchObject({ '7:image': 'sample-7.png' })
+    h.finish()
+    await Bun.sleep(1)
+    const { editedPrompt, reference } = h.results.at(-1)
+    await h.open('Retry', 'Profile', { editedPrompt, reference })
+    expect(h.positive().value).toBe('Keep freckles')
+    expect(menu('.qg-portrait').value).toBe('sample-7.png')
+    expect(menu('main').value).toBe('sample-13.png')
+    click('.qg-portrait .qg-preview-button')
+    h.switchChat()
+    expect(document.querySelector('article')).toBeNull()
   } finally { h.cleanup() }
 })

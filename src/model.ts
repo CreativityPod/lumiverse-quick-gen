@@ -7,7 +7,7 @@ export interface WorkflowConfig {
   field_options?: Record<string, string[]>
 }
 export interface Workflow { id: string; name: string; config: WorkflowConfig }
-export interface Connection { id: string; name: string; provider: string; metadata: Record<string, unknown>; inputImages?: string[] }
+export interface Connection { id: string; name: string; provider: string; metadata: Record<string, unknown>; inputImages?: string[]; canPreviewInputs?: boolean }
 export interface Preset { id: string; name: string; mode: 'custom' | 'parsed_custom' }
 export interface Catalog { activeId: string | null; activeConnectionId: string | null; presets: Preset[]; connections: Connection[] }
 export interface Step {

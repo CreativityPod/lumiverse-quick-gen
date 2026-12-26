@@ -1,8 +1,9 @@
+import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { generationProgress } from './progress'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, defaultSelection, el, runOptions, workflowFields, workflowSelectors } from './controls'
-import { emptyStep, portraitComposition, portraitNegative, portraitReferencePrompt, supportsSourceImage, workflows, type Asset, type PortraitCatalog, type Step } from './model'
+import { emptyStep, fieldControls, portraitComposition, portraitNegative, portraitReferencePrompt, supportsSourceImage, workflows, type Asset, type PortraitCatalog, type Step } from './model'
 
 const channel = 'quick_gen:portrait:'
 const requester = 'story_continuity_engine'
@@ -14,7 +15,7 @@ interface PortraitRequest {
   name: string
   prompt: string
   editedPrompt?: string
-  reference?: { imageId: string; prompt: string; connectionId: string; workflowId: string }
+  reference?: { imageId?: string; prompt: string; connectionId: string; workflowId: string }
 }
 type Request = <T>(type: string, payload?: Record<string, unknown>, timeout?: number) => Promise<T>
 
@@ -66,7 +67,9 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     let referencePrompt = typeof restored?.prompt === 'string' ? restored.prompt : portraitReferencePrompt
     let reference: Asset | undefined
     let updatePicker = () => {}
-    const positiveText = () => step.source === 'none' ? description : referencePrompt
+    let referenceMode = false
+    const positiveText = () => referenceMode ? referencePrompt : description
+    const gallery = inputGallery(ctx, request, failed)
     const drafts = new Map<string, { step: Step; composition: string }>()
     const key = (value: Step) => JSON.stringify([value.connectionId, value.workflowId])
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId
@@ -89,6 +92,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       next.onDismiss(() => {
         if (modal !== next || active !== session) return
         active = undefined
+        gallery.close()
         picker.destroy()
         stopJob()
         reply('cancelled')
@@ -167,6 +171,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     }
 
     function render() {
+      gallery.close()
       form.replaceChildren()
       const { catalog } = data
       const connection = catalog.connections.find(c => c.id === step.connectionId)
@@ -180,22 +185,37 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       step.source = usingReference ? referenceId : 'none'
       const positive = el('textarea')
       positive.rows = 4
-      positive.value = positiveText()
-      positive.placeholder = usingReference ? 'Describe how to use the reference image.' : 'Enter visible character details to generate a portrait.'
+      const reset = el('button')
+      reset.type = 'button'
+      const promptControl = control('', positive)
+      const imageFields = fieldControls(workflow, connection?.inputImages).filter(field => field.inputImage)
+      function syncPrompt() {
+        // A ComfyUI filename stays in its own node. Only a library image
+        // becomes a source override, even though both use the same draft.
+        referenceMode = usingReference || imageFields.some(field => {
+          const value = step.fields[field.key] ?? field.value
+          if (typeof value !== 'string' || !value.trim()) return false
+          if (connection?.inputImages !== undefined || field.options.length) return field.options.includes(value)
+          return true
+        })
+        positive.value = positiveText()
+        positive.placeholder = referenceMode ? 'Describe how to use the reference image.' : 'Enter visible character details to generate a portrait.'
+        promptControl.firstElementChild!.textContent = referenceMode ? 'Positive prompt · reference' : 'Positive prompt · character'
+        reset.textContent = referenceMode ? 'Reset to default' : 'Reset from SCE'
+      }
       function editPrompt(value: string) {
-        if (usingReference) referencePrompt = value
+        if (referenceMode) referencePrompt = value
         else description = value
         validate()
       }
       positive.oninput = () => editPrompt(positive.value)
-      const reset = el('button', usingReference ? 'Reset to default' : 'Reset from SCE')
-      reset.type = 'button'
       reset.onclick = () => {
-        positive.value = usingReference ? portraitReferencePrompt : prompt
+        positive.value = referenceMode ? portraitReferencePrompt : prompt
         editPrompt(positive.value)
         positive.focus()
       }
-      form.append(reset, control(usingReference ? 'Positive prompt · reference' : 'Positive prompt · character', positive))
+      syncPrompt()
+      form.append(reset, promptControl)
       const framing = el('textarea')
       framing.value = composition
       framing.oninput = () => { composition = framing.value }
@@ -266,7 +286,9 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         }
       }
 
-      const { fields, controls } = workflowFields(step, connection, workflow, () => {})
+      const { fields, controls } = workflowFields(step, connection, workflow, imageChanged => {
+        if (imageChanged) { syncPrompt(); validate() }
+      }, gallery)
       if (connection && workflow && controls.some(field => field.inputImage)) {
         const refresh = el('button', 'Refresh ComfyUI images')
         refresh.type = 'button'
@@ -306,6 +328,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         input.reportValidity()
         return
       }
+      gallery.close()
       try { mount(true) }
       catch (reason) { failed(reason); return }
       jobId = uid()
@@ -325,8 +348,8 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         // Older SCE versions understand only the character draft.
         reply('selected', {
           imageId: result.imageId, editedPrompt: description,
-          ...(step.source !== 'none' && { reference: {
-            imageId: step.source, prompt: referencePrompt, connectionId: step.connectionId, workflowId: step.workflowId,
+          ...(referenceMode && { reference: {
+            ...(step.source !== 'none' && { imageId: step.source }), prompt: referencePrompt, connectionId: step.connectionId, workflowId: step.workflowId,
           } }),
         })
       } catch (reason) {
@@ -349,7 +372,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         if (!current()) return
       }
       loading = false
-      const last = referenceId && restored ? restored : data.preferences[0]
+      const last = restored ?? data.preferences[0]
       choose(last?.connectionId ?? '', last?.workflowId ?? '')
       form.querySelector('textarea')?.focus({ preventScroll: true })
     }).catch(failed)

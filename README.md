@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.3.0
+**Current version:** 0.3.1
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -19,6 +19,7 @@ To update QuickGen, replace the installed extension files with the latest versio
 - **Image and video generation:** Run one saved ComfyUI workflow at a time with your chosen Main Preset.
 - **Workflow controls:** Adjust field values and optionally override the prompt. QuickGen saves the ComfyUI filename and source image override as you choose them and restores them when you return to that workflow and connection.
 - **Refresh QuickGen:** The top-level **Refresh** button saves your current selection, reloads connections, workflows, Main Presets, source images, and job status, and removes QuickGen preferences for deleted workflows or connections.
+- **Preview ComfyUI inputs** with the picture icon next to a Load Image dropdown in the drawer or Portrait. Search by filename or folder, select a tile and click **Use image**. **Cancel** leaves the field unchanged. The gallery opens on the current selection and loads up to 12 files per page. The existing CORS Proxy permission is required for previews.
 - **ComfyUI input images:** In **Workflow fields**, click **Refresh ComfyUI images** to reload the filenames for `LoadImage` inputs exposed as custom fields. This requires the **CORS Proxy** permission from a Lumiverse admin and a ComfyUI endpoint that the host can reach without separate credentials. Refreshing keeps your saved workflow and field mappings intact.
 - **Source images:** Choose from up to 100 recent generated images from ImgGen and QuickGen, or select **Previous QuickGen image**, when the workflow supports an image source. Click **Refresh** to update the list.
 - **Image Browser integration:** Select **Image Browser** to browse generated images and uploads, search the full library, and choose one source image. Select **Use image** to confirm or **Cancel** to keep the current source. Image Browser v0.1.9 or later must be enabled with its **Images** permission; otherwise, the button is disabled.
@@ -43,14 +44,18 @@ In Story Continuity Engine 1.11.0 or later, open **Manage Living Cast** and choo
 For a **reference portrait**, map the workflow's image input to `init_image` in ImgGen. Mapping it only as a custom field exposes a filename control. The **Reference image** section appears between **Negative prompt** and **Workflow fields** when the workflow accepts a source. Enable Image Browser 0.1.9 or later and grant **Images** to both extensions.
 
 1. Select **Image Browser**, choose one image and confirm **Use image**. QuickGen shows a preview and replaces the character description with an editable instruction to preserve the person's appearance. The composition still comes first. No tracked appearance is required.
-2. Edit the prompt or use **Reset to default**. Replacing the image preserves this draft. **Clear** restores the character draft and the workflow's own image field.
+2. Edit the prompt or use **Reset to default**. Replacing the image preserves this draft. **Clear** removes the override. The character draft returns when no Load Image reference remains.
 3. With SCE 1.11.3 or later, **Regenerate** restores the selected reference and both prompt drafts for the current portrait. Starting a new portrait clears them.
+
+You can also select a ComfyUI filename directly in **Workflow fields**. A populated **Load Image** control switches Portrait to the reference prompt, including a valid default or saved choice. The selection stays in the workflow field. No Image Browser permission is needed for this route. Check the filename when changing characters because workflow fields are remembered. SCE 1.11.4 keeps edits to this reference prompt on **Regenerate**.
 
 **Generate image** runs one native image job and returns the Lumiverse image to SCE for cropping. The dialog remembers the last portrait workflow and saves composition, negative prompt, fields and run options per workflow when you generate. Each new character starts with their own description. Portraits leave your drawer settings, previous result and chat messages alone. The drawer and dialog can run one job at a time per account.
 
 During portrait generation, outside clicks are ignored. Select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
 
 ## Version history
+
+- **0.3.1** — Added a searchable thumbnail gallery beside Load Image dropdowns in the drawer and Portrait. Portrait uses the reference prompt when a Load Image field supplies an image.
 
 - **0.3.0** — Added Image Browser references to Living Cast portraits, separate character and reference prompts, and reference restoration on Regenerate with SCE 1.11.3.
 
