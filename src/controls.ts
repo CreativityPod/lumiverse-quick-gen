@@ -1,3 +1,4 @@
+import type { inputGallery } from './input-gallery'
 import { fieldControls, workflows, type Catalog, type Connection, type MediaKind, type Scalar, type Step, type Workflow } from './model'
 
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
@@ -37,7 +38,7 @@ export function workflowSelectors(panel: HTMLElement, step: Step, catalog: Catal
   panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))))
 }
 
-export function workflowFields(step: Step, connection: Connection | undefined, workflow: Workflow | undefined, changed: (immediate?: boolean) => void) {
+export function workflowFields(step: Step, connection: Connection | undefined, workflow: Workflow | undefined, changed: (immediate?: boolean) => void, gallery: ReturnType<typeof inputGallery>) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
   const fields = el('details')
   fields.open = true
@@ -61,7 +62,28 @@ export function workflowFields(step: Step, connection: Connection | undefined, w
       input.onchange = () => update(typeof field.value === 'number' ? Number(input.value) : input.value); node = input
     }
     if (field.semantic === 'init_image' && step.source !== 'none') (node.querySelector('select') ?? node as HTMLInputElement).disabled = true
-    fields.append(control(field.label, node))
+    const label = control(field.label, node)
+    const dropdown = node.querySelector('select')
+    if (field.inputImage && dropdown) {
+      const row = el('div', '', 'qg-load-image')
+      const button = el('button', '', 'qg-preview-button')
+      button.type = 'button'
+      button.title = connection?.canPreviewInputs === false ? 'Grant QuickGen the CORS Proxy permission to preview ComfyUI images'
+        : dropdown.disabled ? 'A source image overrides this input' : !field.options.length ? 'No input images to preview' : 'Preview ComfyUI input images'
+      button.setAttribute('aria-label', button.title + ' for ' + field.label)
+      button.setAttribute('aria-haspopup', 'dialog')
+      button.disabled = dropdown.disabled || !field.options.length || connection?.canPreviewInputs === false
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      svg.setAttribute('viewBox', '0 0 24 24')
+      svg.setAttribute('aria-hidden', 'true')
+      const path = document.createElementNS(svg.namespaceURI, 'path')
+      path.setAttribute('d', 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM3 17l5-5 4 4 4-5 5 6M10 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0')
+      svg.append(path)
+      button.append(svg)
+      button.onclick = () => gallery.open(step, field, dropdown, button, update)
+      row.append(label, button)
+      fields.append(row)
+    } else fields.append(label)
   }
   return { fields, controls }
 }

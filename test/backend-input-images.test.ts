@@ -15,6 +15,7 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
   const calls: any[] = []
   let handle!: (message: unknown, userId: string) => Promise<void>
   let allowProxy = false
+  let previewType = 'image/jpeg'
   let schema: unknown = [['new.png'], { image_upload: true }]
   ;(globalThis as any).spindle = {
     permissions: { has: (permission: string) => permission !== 'cors_proxy' || allowProxy },
@@ -29,8 +30,11 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
       cancelNative: async () => true,
       generateNative: async (input: unknown) => { calls.push(input); return { generated: true, imageId: 'asset' } },
     },
-    cors: async (url: string) => {
+    cors: async (url: string, options: any) => {
       urls.push(url)
+      if (options.responseType === 'arraybuffer') {
+        return { status: 200, encoding: 'base64', body: '/9j/AA==', headers: { 'content-type': previewType } }
+      }
       return { status: 200, body: JSON.stringify({ LoadImage: { input: { required: { image: schema } } } }) }
     },
     images: { list: async () => ({ data: [] }) },
@@ -45,6 +49,8 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
     return responses.get(requestId)
   }
   const ids = { connectionId: 'conn', workflowId: 'wf' }
+  const preview = (filename: string, userId?: string, fieldKey = '2:image') => send('qg_preview_input_image', { ...ids, fieldKey, filename }, userId)
+  expect((await preview('deleted.png')).error).toContain('CORS Proxy permission')
   const refresh = (userId?: string) => send('qg_refresh_input_images', ids, userId)
   expect((await refresh()).error).toContain('CORS Proxy permission')
   allowProxy = true
@@ -53,6 +59,21 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
   expect((await refresh()).result).toEqual(['new.png'])
   expect(urls).toEqual(['http://localhost:8188/comfy/object_info/LoadImage'])
 
+  expect((await preview('new.png', 'bob')).ok).toBe(false)
+  expect((await preview('deleted.png')).ok).toBe(false)
+  expect((await preview('new.png', 'alice', '1:text')).ok).toBe(false)
+  expect(urls).toHaveLength(1)
+  schema = [['folder A/a & b.png', '../escape.png', 'file [output]', 'C:\\temp\\file.png']]
+  await refresh()
+  const before = urls.length
+  for (const path of ['../escape.png', 'file [output]', 'C:\\temp\\file.png']) expect((await preview(path)).ok).toBe(false)
+  expect(urls).toHaveLength(before)
+  expect((await preview('folder A/a & b.png')).result).toBe('data:image/jpeg;base64,/9j/AA==')
+  expect(urls.at(-1)).toBe('http://localhost:8188/comfy/view?type=input&filename=a%20%26%20b.png&subfolder=folder%20A&preview=jpeg%3B55')
+  previewType = 'text/html'
+  expect((await preview('folder A/a & b.png')).ok).toBe(false)
+  schema = [['new.png']]
+  await refresh()
   const bootstrap = await send('qg_bootstrap')
   expect(bootstrap.result.catalog.connections[0].inputImages).toEqual(['new.png'])
   expect((await send('qg_bootstrap', {}, 'bob')).result.catalog.connections[0].inputImages).toBeUndefined()
