@@ -227,6 +227,11 @@ function sceneCardPath(cardId: unknown) {
   return 'scene-card-' + encodeURIComponent(cardId) + '.json'
 }
 
+function sceneContextCount(input: unknown): number | undefined {
+  return typeof input === 'number' && Number.isInteger(input) && input >= 1 && input <= 10 ? input : undefined
+}
+type ScenePreferences = Partial<SceneSelection> & { contextMessages?: number }
+
 // Whitelist the three selectors on both sides of storage. Scene text, references,
 // workflow fields and the selected cast belong only to the current dialog.
 function sceneSelection(input: unknown): SceneSelection | null {
@@ -347,7 +352,7 @@ async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job
 }
 
 spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
-  const message = payload as { type?: string; requestId?: string; selection?: unknown; cardId?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown; fieldKey?: unknown; filename?: unknown; pruneMissingWorkflows?: unknown } | null
+  const message = payload as { type?: string; requestId?: string; selection?: unknown; cardId?: unknown; contextMessages?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown; fieldKey?: unknown; filename?: unknown; pruneMissingWorkflows?: unknown } | null
   if (!userId || !message?.type?.startsWith('qg_') || !message.requestId) return
   try {
     let result: unknown
@@ -355,19 +360,30 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
       case 'qg_scene_catalog': {
         if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
         const path = message.cardId ? sceneCardPath(message.cardId) : null
-        const [options, selection] = await Promise.all([
+        const [options, preferences] = await Promise.all([
           catalog(userId),
-          path ? withSettings(userId, () => spindle.userStorage.getJson<SceneSelection | null>(path, { userId, fallback: null })) : null,
+          path ? withSettings(userId, () => spindle.userStorage.getJson<ScenePreferences | null>(path, { userId, fallback: null })) : null,
         ])
-        result = { catalog: options, selection: sceneSelection(selection), canReadImages: spindle.permissions.has('images') }
+        result = { catalog: options, selection: sceneSelection(preferences),
+          contextMessages: sceneContextCount(preferences?.contextMessages), canReadImages: spindle.permissions.has('images') }
         break
       }
       case 'qg_scene_save': {
         if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
         const path = sceneCardPath(message.cardId)
         const selection = sceneSelection(message.selection)
-        if (!selection) throw new Error('Choose a connection, workflow and prompt mode first.')
-        await withSettings(userId, () => spindle.userStorage.setJson(path, selection, { userId }))
+        const count = sceneContextCount(message.contextMessages)
+        if (message.contextMessages !== undefined && !count) throw new Error('Choose between 1 and 10 context messages.')
+        if (!selection && !count) throw new Error('Choose a connection, workflow and prompt mode first.')
+        // A count change should never commit a fallback workflow. Message-only
+        // scenes can change selectors without overwriting the tracked count.
+        await withSettings(userId, async () => {
+          const saved = await spindle.userStorage.getJson<ScenePreferences | null>(path, { userId, fallback: null })
+          const contextMessages = count ?? sceneContextCount(saved?.contextMessages)
+          await spindle.userStorage.setJson(path, {
+            ...(selection ?? sceneSelection(saved)), ...(contextMessages ? { contextMessages } : {}),
+          }, { userId })
+        })
         result = true
         break
       }

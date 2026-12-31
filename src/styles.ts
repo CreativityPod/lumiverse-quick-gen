@@ -73,7 +73,24 @@ export const styles = `
 .qg-files strong,.qg-files small:not(:empty) {display:block; margin:4px 0; font-weight:500}
 .qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
 .qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
-.qg-scene fieldset>strong {display:block;margin:14px 0 7px}
+.qg-scene label.qg-scene-context,.qg-slot-heading,.qg-slot-heading label {display:flex;align-items:center;gap:12px;margin:0}
+.qg-scene label.qg-scene-context {justify-content:space-between;padding:8px 0}
+.qg-scene .qg-scene-context>span,.qg-scene .qg-slot-heading label>span {margin:0}
+.qg-scene-context .qg-select {flex:0 0 5.2em}
+.qg-scene .qg-scene-context select {min-height:32px;padding:6px 28px 6px 10px}
+.qg-scene details.qg-scene-references[open] {display:block}
+.qg-scene-references>summary {font-size:13px;font-weight:500}
+.qg-scene-slot {border:1px solid var(--qg-border);border-radius:10px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere;background:var(--lumiverse-fill-subtle);font-size:13px}
+.qg-slot-heading {flex-wrap:wrap;justify-content:space-between;margin-bottom:9px}
+.qg-slot-heading label {flex:0 1 60%;gap:8px;flex-wrap:wrap}
+.qg-slot-heading .qg-select {min-width:0;flex:1 1 100px}
+.qg-slot-heading select {min-height:32px;padding-block:6px}
+.qg-scene-slot .qg-image-field {margin:0}
+.qg-scene-slot .qg-load-image[hidden] {display:none}
+.qg-scene-slot .qg-reference-row {margin:0;padding:0;border:0;background:none;gap:8px}
+.qg-scene-slot .qg-reference-row small {flex:1 1 140px}
+.qg-scene-slot .qg-reference-row+.qg-image-field .qg-load-image {margin-top:10px}
+.qg-scene-references button:not(.qg-preview-button) {font-size:12px;padding:6px 10px}
 .qg .qg-scene-preferences {display:block; margin:-8px 0 12px; line-height:1.5}
 .qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
 .qg-scene details.qg-scene-info[open] {display:block}

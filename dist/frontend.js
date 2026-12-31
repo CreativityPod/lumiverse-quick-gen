@@ -136,13 +136,14 @@ function workflowSelectors(panel, step, catalog, changeWorkflow) {
   panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
   panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
 }
-function workflowFields(step, connection, workflow, changed, gallery) {
+function workflowFields(step, connection, workflow, changed, gallery, separateImages = false) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
   const imageRows = [];
   const fields = el("details");
   fields.open = true;
-  fields.append(el("summary", `Workflow fields · ${controls.length}`));
-  if (!controls.length)
+  const count = separateImages ? controls.filter((field) => !field.inputImage).length : controls.length;
+  fields.append(el("summary", `Workflow fields · ${count}`));
+  if (!count)
     fields.append(el("small", "Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here."));
   for (const field of controls) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
@@ -206,10 +207,11 @@ function workflowFields(step, connection, workflow, changed, gallery) {
       row.append(button);
     }
     group.append(row);
-    fields.append(group);
+    if (!separateImages)
+      fields.append(group);
     imageRows.push({ field, group });
   }
-  return { fields, imageRows };
+  return { fields, imageRows, count };
 }
 function runOptions(advanced, step, kind, workflow, changed) {
   const nodes = Object.entries(workflow?.config.workflow_api_json ?? {}).filter(([, node]) => /save|combine|preview|output/i.test(node.class_type));
@@ -320,6 +322,45 @@ function portraitFiles(step, connection, rows, gallery, request, changed, assign
         preview(file, assigned.name + " · current Living Cast portrait", use);
       });
   }
+}
+
+// src/scene-references.ts
+function sceneReferences(workflow, rows, subjects, cast) {
+  const entries = [];
+  const initial = rows.find((row) => row.field.semantic === "init_image");
+  function add(browser, row) {
+    const key = row?.field.key ?? "init_image";
+    const assigned = subjects.get(key) ?? (entries.length ? "" : [...cast][0] ?? "");
+    const characterId = cast.has(assigned) ? assigned : "";
+    subjects.set(key, characterId);
+    entries.push({ key, row, browser, characterId });
+  }
+  if (supportsSourceImage(workflow))
+    add(true, initial);
+  for (const row of rows)
+    if (row !== initial)
+      add(false, row);
+  return entries;
+}
+function sceneGuidance(entries, step, characters, guide, directions) {
+  const active = entries.flatMap(({ browser, row, characterId }, i) => {
+    const field = row?.field;
+    const file = field && String(step.fields[field.key] ?? field.value).trim();
+    const populated = browser && step.source !== "none" || field && file && (isPortraitFile(file) || !field.options.length || field.options.includes(file));
+    return populated ? [{ number: i + 1, character: characters.find((c) => c.id === characterId) }] : [];
+  });
+  const single = entries.length === 1 && active[0];
+  const guidance = guide && entries.length > 1 && active.some((ref) => ref.character) ? [
+    ...active.map((ref) => "Reference " + ref.number + " is for " + (ref.character?.name ?? "the scene, not a character") + "."),
+    "Preserve each referenced facial identity separately. Follow the scene for clothing, action and surroundings."
+  ].join(" ") : "";
+  return {
+    hasReference: !!active.length,
+    referenceCharacterId: single ? single.character?.id : undefined,
+    guideReference: guide && !!single && (!!single.character || !characters.length),
+    extra: [guidance, directions].filter(Boolean).join(`
+`)
+  };
 }
 
 // src/input-gallery.ts
@@ -729,22 +770,22 @@ function sceneDialog(ctx, request, uid) {
     const preferenceHint = el("small", "", "qg-scene-preferences");
     preferenceHint.setAttribute("role", "status");
     let saveRevision = 0;
-    async function remember() {
+    async function remember(contextOnly = false) {
       if (!current() || !cardId)
         return;
       const revision = ++saveRevision;
       const { connectionId, workflowId, presetId } = step;
       const connection = data.catalog.connections.find((c) => c.id === connectionId);
       const workflow = workflows(connection).find((w) => w.id === workflowId);
-      if (!workflow?.config.field_mappings.some((m) => m.mappedAs === "positive_prompt")) {
+      if (!contextOnly && !workflow?.config.field_mappings.some((m) => m.mappedAs === "positive_prompt")) {
         preferenceHint.textContent = "Select a compatible workflow to save these choices.";
         return;
       }
       preferenceHint.textContent = "Saving choices for this character…";
       try {
-        await request("qg_scene_save", { cardId, selection: { connectionId, workflowId, presetId } });
+        await request("qg_scene_save", contextOnly ? { cardId, contextMessages: limit } : { cardId, selection: { connectionId, workflowId, presetId } });
         if (current() && saveRevision === revision)
-          preferenceHint.textContent = "Connection, workflow and preset saved for this character.";
+          preferenceHint.textContent = contextOnly ? "Context message count saved for this character." : "Connection, workflow and preset saved for this character.";
       } catch {
         if (current() && saveRevision === revision)
           preferenceHint.textContent = "Could not save these choices. You can still use them in this scene.";
@@ -752,7 +793,8 @@ function sceneDialog(ctx, request, uid) {
     }
     let asset;
     let fieldsOpen;
-    let characterId = source.characters[0]?.id ?? "";
+    let referencesOpen = true;
+    const subjectsByInput = new Map;
     const cast = new Set(source.characters.map((c) => c.id));
     let limit = source.tracked ? 3 : 1;
     let includeVisual = source.tracked;
@@ -821,6 +863,8 @@ function sceneDialog(ctx, request, uid) {
       }
       asset = undefined;
       fieldsOpen = undefined;
+      subjectsByInput.clear();
+      referencesOpen = true;
       render();
       remember();
     }
@@ -852,88 +896,135 @@ function sceneDialog(ctx, request, uid) {
       if (source.warning)
         form.append(el("p", source.warning));
       if (source.tracked) {
-        form.append(control("Context messages · ending at this reply", select([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: String(n) })), String(limit), (v) => {
+        const context = control("Context messages · ending at this reply", select([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: String(n) })), String(limit), (v) => {
           limit = Number(v);
-        })));
+          remember(true);
+        }));
+        context.className = "qg-scene-context";
+        form.append(context);
         form.append(checkbox("Include tracked scene details", includeVisual, (v) => {
           includeVisual = v;
         }));
         const subjects = el("div", "", "qg-reference-buttons");
         for (const c of source.characters)
           subjects.append(checkbox(c.name, cast.has(c.id), (selected) => {
-            if (selected)
+            if (selected) {
               cast.add(c.id);
-            else
+              if (source.characters.length === 1 && subjectsByInput.size === 1)
+                subjectsByInput.clear();
+            } else
               cast.delete(c.id);
-            if (!cast.has(characterId))
-              changePerson([...cast][0] ?? "");
-            else
-              render();
+            render();
           }));
         form.append(subjects, details("Tracked scene details", source.visual));
       } else
         form.append(checkbox("Use this message only", confirmed, (v) => {
           confirmed = v;
         }));
-      function changePerson(id) {
-        characterId = id;
-        for (const [key, value] of Object.entries(step.fields))
-          if (isPortraitFile(value))
-            delete step.fields[key];
-        step.source = "none";
-        asset = undefined;
-        render();
-      }
-      const supports = supportsSourceImage(workflow);
       const mapped = workflowFields(step, connection, workflow, (changed) => {
         if (changed)
           render();
-      }, gallery);
-      const fields = mapped.imageRows.map((row) => row.field);
-      mapped.fields.open = fieldsOpen ?? fields.length > 0;
+      }, gallery, true);
+      mapped.fields.open = fieldsOpen ?? false;
       mapped.fields.ontoggle = () => {
         if (mapped.fields.isConnected)
           fieldsOpen = mapped.fields.open;
       };
+      const references = sceneReferences(workflow, mapped.imageRows, subjectsByInput, cast);
       let browser;
       const hint = el("small");
-      if (supports || fields.length) {
-        form.append(el("strong", "Reference image"));
-        if (cast.size > 1)
-          form.append(control("Reference character", select(source.characters.filter((c) => cast.has(c.id)).map((c) => ({ value: c.id, label: c.name })), characterId, changePerson)));
-        if (supports) {
-          const bar = el("div", "", "qg-reference-row");
-          browser = el("button", "Image Browser", "qg-outline");
-          browser.onclick = async () => {
-            try {
-              const result = await picker.pick(step.source);
-              if (result && current()) {
-                asset = result;
-                step.source = result.id;
-                render();
-              }
-            } catch (e) {
-              failed(e);
-            }
-          };
-          if (asset) {
-            const img = el("img");
-            img.src = "/api/v1/images/" + encodeURIComponent(asset.id) + "?size=sm";
-            img.alt = "Image Browser reference";
-            const clear = el("button", "Clear");
-            clear.onclick = () => {
-              step.source = "none";
-              asset = undefined;
+      if (references.length && connection && workflow) {
+        const section = el("details", "", "qg-scene-references");
+        section.open = referencesOpen;
+        section.ontoggle = () => {
+          if (section.isConnected)
+            referencesOpen = section.open;
+        };
+        section.append(el("summary", "Reference images · " + references.length));
+        const people = source.characters.filter((c) => cast.has(c.id));
+        for (const [index, ref] of references.entries()) {
+          const card = el("div", "", "qg-scene-slot");
+          const title = "Reference " + (index + 1);
+          card.setAttribute("role", "group");
+          card.setAttribute("aria-label", title);
+          const header = el("div", "", "qg-slot-heading");
+          const heading = el("strong", title);
+          header.append(heading);
+          if (source.characters.length === 1 && references.length === 1 && ref.characterId)
+            header.append(el("span", people[0].name));
+          else if (people.length) {
+            const subject = select([{ value: "", label: "No character" }, ...people.map((c) => ({ value: c.id, label: c.name }))], ref.characterId, (id) => {
+              subjectsByInput.set(ref.key, id);
               render();
-            };
-            bar.append(img, clear);
+            });
+            subject.querySelector("select").setAttribute("aria-label", title + " character");
+            header.append(control("Character", subject));
           }
-          bar.append(browser, hint);
-          form.append(bar);
+          card.append(header);
+          if (ref.browser) {
+            const bar = el("div", "", "qg-reference-row");
+            browser = el("button", "Image Browser", "qg-outline");
+            browser.onclick = async () => {
+              try {
+                const result = await picker.pick(step.source);
+                if (result && current()) {
+                  asset = result;
+                  step.source = result.id;
+                  render();
+                }
+              } catch (e) {
+                failed(e);
+              }
+            };
+            if (asset) {
+              const img = el("img");
+              img.src = "/api/v1/images/" + encodeURIComponent(asset.id) + "?size=sm";
+              img.alt = "Image Browser reference";
+              const clear = el("button", "Clear");
+              clear.onclick = () => {
+                step.source = "none";
+                asset = undefined;
+                render();
+              };
+              bar.append(img, clear);
+            }
+            bar.append(browser, hint);
+            card.append(bar);
+          }
+          if (ref.row) {
+            const { group } = ref.row;
+            const override = ref.browser && !!asset;
+            if (override) {
+              group.querySelector(".qg-load-image").hidden = true;
+              heading.textContent = title + " · " + ref.row.field.label;
+            }
+            const assignment = !override && ref.characterId && connection.portraitOrigin && connection.canPreviewInputs !== false ? action("assignment", { characterId: ref.characterId, origin: connection.portraitOrigin }).catch((error) => {
+              if (group.isConnected)
+                failed(error);
+              return null;
+            }) : undefined;
+            portraitFiles(step, connection, [ref.row], gallery, request, () => {
+              if (step.source === "none")
+                asset = undefined;
+              render();
+            }, assignment);
+            card.append(group);
+          }
+          section.append(card);
         }
-        form.append(checkbox("Use reference for identity and scene for clothing and pose", guide, (v) => {
+        if (mapped.imageRows.length) {
+          const refresh = el("button", "Refresh ComfyUI images", "qg-outline");
+          refresh.onclick = () => run("Refreshing images…", async () => {
+            connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
+            if (current())
+              render();
+          });
+          section.append(refresh);
+        }
+        section.append(checkbox("Use references for identity and the scene for clothing and pose", guide, (v) => {
           guide = v;
         }));
+        form.append(section);
       }
       if (preset?.mode === "parsed_custom")
         form.append(instructions);
@@ -947,29 +1038,12 @@ function sceneDialog(ctx, request, uid) {
         negative.value = step.negativePrompt;
         form.append(negativeGroup);
       }
-      if (fields.length && connection && workflow) {
-        const assignment = characterId && connection.portraitOrigin && connection.canPreviewInputs !== false ? action("assignment", { characterId, origin: connection.portraitOrigin }).catch((error) => {
-          if (mapped.fields.isConnected)
-            failed(error);
-          return null;
-        }) : undefined;
-        portraitFiles(step, connection, mapped.imageRows, gallery, request, () => {
-          if (step.source === "none")
-            asset = undefined;
-          render();
-        }, assignment);
-        const refresh = el("button", "Refresh ComfyUI images");
-        refresh.onclick = () => run("Refreshing images…", async () => {
-          connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
-          if (current())
-            render();
-        });
-        mapped.fields.append(refresh);
-      }
       const options = el("details");
       options.append(el("summary", "Run options"));
       runOptions(options, step, "image", workflow, () => {});
-      form.append(mapped.fields, options);
+      if (mapped.count)
+        form.append(mapped.fields);
+      form.append(options);
       const problem = !workflow ? "Choose a saved ComfyUI workflow." : !workflow.config.field_mappings.some((m) => m.mappedAs === "positive_prompt") ? "Map a positive prompt in ImgGen." : "";
       message(problem || (step.prompt ? "Review the draft before generating. Changes to scene inputs require a new prompt." : "Preview only · The original reply stays unchanged."), !!problem);
       update = () => {
@@ -981,16 +1055,14 @@ function sceneDialog(ctx, request, uid) {
           if (!data.canReadImages) {
             browser.disabled = true;
             hint.textContent = "Grant QuickGen Images permission.";
-          } else if (!browser.disabled && fields.some((f) => f.semantic === "init_image"))
-            hint.textContent = "Choosing a library image overrides the mapped Load Image field.";
+          } else if (!browser.disabled && asset)
+            hint.textContent = asset.original_filename;
+          else if (!browser.disabled && mapped.imageRows.some((r) => r.field.semantic === "init_image"))
+            hint.textContent = "Choose a library image to replace the ComfyUI input below.";
         }
       };
       update();
       build.onclick = () => run(preset?.mode === "custom" ? "Resolving preset…" : "Generating prompt with SCE…", async () => {
-        const hasReference = !!asset || fields.some((field) => {
-          const file = String(step.fields[field.key] ?? field.value).trim();
-          return !!file && (isPortraitFile(file) || !field.options.length || field.options.includes(file));
-        });
         const result = await action("prompt", { input: {
           instructions: preset?.prompt,
           negativePrompt: preset?.negativePrompt,
@@ -999,10 +1071,7 @@ function sceneDialog(ctx, request, uid) {
           limit,
           includeVisual,
           messageOnly: !source.tracked,
-          extra: preset?.mode === "parsed_custom" ? directions.value : "",
-          hasReference,
-          referenceCharacterId: characterId,
-          guideReference: guide
+          ...sceneGuidance(references, step, source.characters, guide, preset?.mode === "parsed_custom" ? directions.value : "")
         } });
         if (!current())
           return;
@@ -1064,9 +1133,11 @@ function sceneDialog(ctx, request, uid) {
         return;
       data = result;
       const { catalog, selection } = data;
+      if (source.tracked)
+        limit = data.contextMessages ?? 3;
       Object.assign(step, sceneDefaults(catalog, selection));
       step.negativePrompt = catalog.presets.find((p) => p.id === step.presetId)?.negativePrompt ?? "";
-      preferenceHint.textContent = !cardId ? "No active character card. Choices apply to this scene only." : !selection ? "Changes to connection, workflow and preset are saved for this character." : selection.connectionId !== step.connectionId || selection.workflowId !== step.workflowId || selection.presetId !== step.presetId ? "Some saved choices are unavailable. Review the replacements before generating." : "Using this character’s saved connection, workflow and preset.";
+      preferenceHint.textContent = !cardId ? "No active character card. Choices apply to this scene only." : !selection ? "Connection, workflow, preset and context count are saved for this character." : selection.connectionId !== step.connectionId || selection.workflowId !== step.workflowId || selection.presetId !== step.presetId ? "Some saved choices are unavailable. Review the replacements before generating." : "Using this character’s saved connection, workflow and preset.";
       render();
     }).catch(failed);
   }
@@ -1632,7 +1703,24 @@ var styles = `
 .qg-files strong,.qg-files small:not(:empty) {display:block; margin:4px 0; font-weight:500}
 .qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
 .qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
-.qg-scene fieldset>strong {display:block;margin:14px 0 7px}
+.qg-scene label.qg-scene-context,.qg-slot-heading,.qg-slot-heading label {display:flex;align-items:center;gap:12px;margin:0}
+.qg-scene label.qg-scene-context {justify-content:space-between;padding:8px 0}
+.qg-scene .qg-scene-context>span,.qg-scene .qg-slot-heading label>span {margin:0}
+.qg-scene-context .qg-select {flex:0 0 5.2em}
+.qg-scene .qg-scene-context select {min-height:32px;padding:6px 28px 6px 10px}
+.qg-scene details.qg-scene-references[open] {display:block}
+.qg-scene-references>summary {font-size:13px;font-weight:500}
+.qg-scene-slot {border:1px solid var(--qg-border);border-radius:10px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere;background:var(--lumiverse-fill-subtle);font-size:13px}
+.qg-slot-heading {flex-wrap:wrap;justify-content:space-between;margin-bottom:9px}
+.qg-slot-heading label {flex:0 1 60%;gap:8px;flex-wrap:wrap}
+.qg-slot-heading .qg-select {min-width:0;flex:1 1 100px}
+.qg-slot-heading select {min-height:32px;padding-block:6px}
+.qg-scene-slot .qg-image-field {margin:0}
+.qg-scene-slot .qg-load-image[hidden] {display:none}
+.qg-scene-slot .qg-reference-row {margin:0;padding:0;border:0;background:none;gap:8px}
+.qg-scene-slot .qg-reference-row small {flex:1 1 140px}
+.qg-scene-slot .qg-reference-row+.qg-image-field .qg-load-image {margin-top:10px}
+.qg-scene-references button:not(.qg-preview-button) {font-size:12px;padding:6px 10px}
 .qg .qg-scene-preferences {display:block; margin:-8px 0 12px; line-height:1.5}
 .qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
 .qg-scene details.qg-scene-info[open] {display:block}

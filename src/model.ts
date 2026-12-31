@@ -45,7 +45,7 @@ export function workflows(connection?: Connection): Workflow[] {
 }
 
 export type SceneSelection = Pick<Step, 'connectionId' | 'workflowId' | 'presetId'>
-export interface SceneCatalog { catalog: Catalog; selection: SceneSelection | null; canReadImages: boolean }
+export interface SceneCatalog { catalog: Catalog; selection: SceneSelection | null; contextMessages?: number; canReadImages: boolean }
 
 export function sceneWorkflow(connection?: Connection, preferredId?: string): Workflow | undefined {
   const list = workflows(connection).filter(w => w.config.field_mappings?.some(m => m.mappedAs === 'positive_prompt'))

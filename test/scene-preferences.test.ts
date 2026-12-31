@@ -32,7 +32,7 @@ test('Scene resolves saved, active and compatible workflows within the selected 
     .toEqual({ connectionId: '', workflowId: '', presetId: '' })
 })
 
-test('Scene stores only selector IDs per authenticated account and card, in selection order', async () => {
+test('Scene stores only selector IDs and context count per authenticated account and card, in selection order', async () => {
   const storage = new Map<string, unknown>()
   const replies = new Map<string, any>()
   let handle!: (payload: unknown, userId: string) => Promise<void>
@@ -54,9 +54,9 @@ test('Scene stores only selector IDs per authenticated account and card, in sele
     log: { info() {} },
   }
   await import('../src/backend.ts?scenePrefs=' + crypto.randomUUID())
-  async function send(type: string, selection?: unknown, userId = 'alice', cardId = 'ada') {
+  async function send(type: string, selection?: unknown, userId = 'alice', cardId = 'ada', contextMessages?: unknown) {
     const requestId = crypto.randomUUID()
-    await handle({ type, requestId, cardId, selection, userId: 'bob' }, userId)
+    await handle({ type, requestId, cardId, selection, contextMessages, userId: 'bob' }, userId)
     return replies.get(requestId)
   }
   const selected = { connectionId: 'server', workflowId: 'scene', presetId: 'main' }
@@ -74,4 +74,13 @@ test('Scene stores only selector IDs per authenticated account and card, in sele
   ])
   expect(catalog.result.selection).toEqual(manual)
   expect([...storage.values()]).toEqual([manual])
+  const saveCount = (count: unknown) => send('qg_scene_save', undefined, 'alice', 'ada', count)
+  for (const bad of [0, 11, 1.5, '4']) expect((await saveCount(bad)).ok).toBe(false)
+  const [, , latest] = await Promise.all([saveCount(4), send('qg_scene_save', selected), send('qg_scene_catalog')])
+  expect(latest.result).toMatchObject({ selection: selected, contextMessages: 4 })
+  expect((await send('qg_scene_catalog', undefined, 'bob')).result.contextMessages).toBeUndefined()
+  expect((await send('qg_scene_save', undefined, 'alice', 'bea', 1)).ok).toBe(true)
+  expect((await send('qg_scene_catalog', undefined, 'alice', 'bea')).result)
+    .toMatchObject({ selection: null, contextMessages: 1 })
+  expect([...storage.values()]).toEqual([{ ...selected, contextMessages: 4 }, { contextMessages: 1 }])
 })

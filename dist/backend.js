@@ -463,6 +463,9 @@ function sceneCardPath(cardId) {
   }
   return "scene-card-" + encodeURIComponent(cardId) + ".json";
 }
+function sceneContextCount(input) {
+  return typeof input === "number" && Number.isInteger(input) && input >= 1 && input <= 10 ? input : undefined;
+}
 function sceneSelection(input) {
   const { connectionId, workflowId, presetId } = input ?? {};
   if (typeof connectionId !== "string" || !connectionId || typeof workflowId !== "string" || !workflowId || typeof presetId !== "string")
@@ -612,11 +615,16 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
         if (!spindle.permissions.has("image_gen"))
           throw new Error("Grant QuickGen the Image Generation permission.");
         const path = message.cardId ? sceneCardPath(message.cardId) : null;
-        const [options, selection] = await Promise.all([
+        const [options, preferences] = await Promise.all([
           catalog(userId),
           path ? withSettings(userId, () => spindle.userStorage.getJson(path, { userId, fallback: null })) : null
         ]);
-        result = { catalog: options, selection: sceneSelection(selection), canReadImages: spindle.permissions.has("images") };
+        result = {
+          catalog: options,
+          selection: sceneSelection(preferences),
+          contextMessages: sceneContextCount(preferences?.contextMessages),
+          canReadImages: spindle.permissions.has("images")
+        };
         break;
       }
       case "qg_scene_save": {
@@ -624,9 +632,19 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
           throw new Error("Grant QuickGen the Image Generation permission.");
         const path = sceneCardPath(message.cardId);
         const selection = sceneSelection(message.selection);
-        if (!selection)
+        const count = sceneContextCount(message.contextMessages);
+        if (message.contextMessages !== undefined && !count)
+          throw new Error("Choose between 1 and 10 context messages.");
+        if (!selection && !count)
           throw new Error("Choose a connection, workflow and prompt mode first.");
-        await withSettings(userId, () => spindle.userStorage.setJson(path, selection, { userId }));
+        await withSettings(userId, async () => {
+          const saved = await spindle.userStorage.getJson(path, { userId, fallback: null });
+          const contextMessages = count ?? sceneContextCount(saved?.contextMessages);
+          await spindle.userStorage.setJson(path, {
+            ...selection ?? sceneSelection(saved),
+            ...contextMessages ? { contextMessages } : {}
+          }, { userId });
+        });
         result = true;
         break;
       }

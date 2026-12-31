@@ -50,6 +50,10 @@ async function harness(canReadImages = false) {
       ],
       field_options: { '5:image': ['pose.png', 'other.png'] },
     } },
+    { id: 'browser-only', name: 'Initial image only', config: {
+      workflow_api_json: { ...config.workflow_api_json, '8': { class_type: 'LoadImage', inputs: { image: 'initial.png' } } },
+      field_mappings: [config.field_mappings[0], { nodeId: '8', fieldName: 'image', mappedAs: 'init_image' }],
+    } },
     { id: 'portrait', name: 'Portrait', config: {
       workflow_api_json: { ...config.workflow_api_json, '3': { class_type: 'CLIPTextEncode', inputs: { text: 'default' } } },
       field_mappings: [...config.field_mappings, { nodeId: '3', fieldName: 'text', mappedAs: 'negative_prompt' }],
@@ -143,7 +147,7 @@ async function harness(canReadImages = false) {
     const request = requests.at(-1)
     const result = { ...request, provider: 'image_browser' }
     emit('image_browser:picker:result', { ...result, status: 'opened' })
-    expect(button('Generate image').disabled).toBe(true)
+    expect((button('Generate image') ?? button('Generate Image')).disabled).toBe(true)
     emit('image_browser:picker:result', { ...result, status: imageId ? 'selected' : 'cancelled', imageId })
     await Bun.sleep(1)
     return request
@@ -551,13 +555,13 @@ test('each Load Image field owns its portrait picker, thumbnail and clear action
   } finally { h.cleanup() }
 })
 
-test('Scene keeps collapsible sections and edits in the dialog, sharing only three selections between chats with the same card', async () => {
+test('Scene keeps collapsible sections and edits in the dialog, sharing selections and context count between chats with the same card', async () => {
   const h = await harness()
-  const open = async (chatId: string, cardId: string | null) => {
+  const open = async (chatId: string, cardId: string | null, tracked = true) => {
     h.switchChat(chatId, cardId)
     h.emit('quick_gen:scene:request', {
       version: 1, requester: 'story_continuity_engine', chatId, requestId: 'scene-' + chatId,
-      source: { label: 'Turn 4', swipeId: 0, text: 'A quiet evening.', tracked: true, visual: 'Night', characters: [] },
+      source: { label: 'Turn 4', swipeId: 0, text: 'A quiet evening.', tracked, visual: 'Night', characters: [] },
     })
     await Bun.sleep(5)
   }
@@ -573,6 +577,9 @@ test('Scene keeps collapsible sections and edits in the dialog, sharing only thr
   const negative = 'Negative prompt'
   try {
     await open('one', 'ada')
+    expect(select(3).closest('label')?.className).toBe('qg-scene-context')
+    expect(select(3).value).toBe('3')
+    h.edit(select(3), '10')
     expect(choices()).toEqual(['conn', 'default', 'main'])
     expect(section(negative)).toBeUndefined()
     expect(section(turn)!.open).toBe(false)
@@ -606,8 +613,14 @@ test('Scene keeps collapsible sections and edits in the dialog, sharing only thr
     expect(input(positive).value).toBe('')
     expect(input(extra).value).toBe('')
     expect(input(negative).value).toBe('blur')
-    expect(h.storage.get('scene-card-ada.json')).toEqual({ connectionId: 'studio', workflowId: 'portrait', presetId: 'sketch' })
+    expect(select(3).value).toBe('10')
+    expect(h.storage.get('scene-card-ada.json')).toEqual({ connectionId: 'studio', workflowId: 'portrait', presetId: 'sketch', contextMessages: 10 })
+    await open('untracked', 'ada', false)
+    expect(document.querySelector('.qg-scene-context')).toBeNull()
+    h.edit(select(2), 'main')
+    h.edit(select(2), 'sketch')
     await open('three', 'bob')
+    expect(select(3).value).toBe('3')
     expect(choices()).toEqual(['conn', 'default', 'main'])
     h.edit(select(2), '')
     expect(section(extra)).toBeUndefined()
@@ -618,8 +631,91 @@ test('Scene keeps collapsible sections and edits in the dialog, sharing only thr
     await open('six', null)
     expect(choices()).toEqual(['conn', 'default', 'main'])
     await open('seven', 'ada')
+    expect(select(3).value).toBe('10')
+    h.edit(select(3), '6')
+    h.button('Cancel').click()
+    await open('eight', 'ada')
+    expect(select(3).value).toBe('6')
     expect(choices()).toEqual(['studio', 'portrait', 'sketch'])
     expect(h.storage.get('selection.json')).toEqual(h.selection)
     expect(h.storage.size).toBe(3)
+  } finally { h.cleanup() }
+})
+
+test('Scene groups independent references, preserving image choices when character assignments change', async () => {
+  const h = await harness(true)
+  const envelope = { version: 1, requester: 'story_continuity_engine', chatId: 'chat', requestId: 'multi' }
+  const prompts: any[] = []
+  h.events.set('quick_gen:scene:action', new Set([m => {
+    if (m.action === 'prompt') prompts.push(m.input)
+    const data = m.action === 'prompt' ? { prompt: 'Two people', negativePrompt: '' } : null
+    h.emit('quick_gen:scene:response', { ...envelope, actionId: m.actionId, data })
+  }]))
+  const slots = () => [...document.querySelectorAll<HTMLElement>('article .qg-scene-slot')]
+  const subject = (i: number) => slots()[i].querySelector<HTMLSelectElement>('.qg-slot-heading select')!
+  const fields = () => [...document.querySelectorAll('article details')].find(d => d.querySelector('summary')?.textContent?.startsWith('Workflow fields'))
+  try {
+    h.emit('quick_gen:scene:request', { ...envelope, source: {
+      label: 'Turn 2', swipeId: 0, text: 'Ada and Bea', tracked: true, visual: 'Two people', characters: [{ id: 'a', name: 'Ada' }, { id: 'b', name: 'Bea' }],
+    } })
+    await Bun.sleep(5)
+    expect(slots()).toHaveLength(0)
+    h.edit(h.workflow(), 'browser-only')
+    expect(slots()).toHaveLength(1)
+    expect(slots()[0].textContent).toContain('Image Browser')
+    expect(slots()[0].textContent).not.toContain('Saved Portraits')
+    expect(fields()).toBeUndefined()
+    h.edit(h.workflow(), 'files')
+    expect(slots()).toHaveLength(1)
+    expect(slots()[0].textContent).toContain('Saved Portraits')
+    expect(slots()[0].textContent).not.toContain('Image Browser')
+    h.edit(h.workflow(), 'multi')
+    h.announce()
+    expect(slots()).toHaveLength(2)
+    expect(fields()!.querySelector('summary')!.textContent).toBe('Workflow fields · 1')
+    expect(fields()!.querySelector('.qg-image-field')).toBeNull()
+    expect(slots()[0].textContent).toContain('Pose (5)')
+    expect(slots()[0].textContent).toContain('Image Browser')
+    expect(slots()[1].textContent).toContain('Face (6)')
+    expect(slots()[1].textContent).not.toContain('Image Browser')
+    expect(h.button('Refresh ComfyUI images').closest('.qg-scene-references')).toBeTruthy()
+    expect(subject(0).value).toBe('a')
+    expect(subject(1).value).toBe('')
+    await h.pick('photo')
+    h.edit(subject(0), 'b')
+    h.edit(subject(1), 'a')
+    expect(slots()[0].querySelector('img')?.getAttribute('src')).toContain('/photo')
+    expect(slots()[0].querySelector<HTMLElement>('.qg-load-image')?.hidden).toBe(true)
+    slots()[1].querySelector<HTMLButtonElement>('.qg-files button[aria-haspopup]')!.click()
+    await Bun.sleep(5)
+    document.querySelector<HTMLButtonElement>('.qg-gallery-grid button')!.click()
+    h.button('Use image').click()
+    await Bun.sleep(5)
+    expect(slots()[1].querySelector('img')?.alt).toBe('Selected portrait')
+    expect(subject(0).value).toBe('b')
+    expect(subject(1).value).toBe('a')
+    h.edit(document.querySelector<HTMLSelectElement>('.qg-scene-context select')!, '8')
+    h.edit(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Additional instructions"]')!, 'At dusk')
+    h.button('Generate Prompt').click()
+    await Bun.sleep(5)
+    expect(prompts[0]).toMatchObject({ limit: 8, hasReference: true, guideReference: false })
+    expect(prompts[0].extra).toContain('Reference 1 is for Bea')
+    expect(prompts[0].extra).toContain('Reference 2 is for Ada')
+    expect(prompts[0].extra).toContain('At dusk')
+    document.querySelector<HTMLInputElement>('.qg-scene-references .qg-check input')!.click()
+    h.button('Generate Prompt').click()
+    await Bun.sleep(5)
+    expect(prompts[1].extra).toBe('At dusk')
+    h.button('Generate Image').click()
+    await Bun.sleep(5)
+    expect(h.calls[0].source_image_id).toBe('photo')
+    const patch = h.calls[0].parameters.comfyui_field_values
+    expect(patch.init_image).toBeUndefined()
+    expect(patch.custom['6:image']).toBe('LivingCast/portraits/' + 'a'.repeat(64) + ' (1).png')
+    h.finish()
+    await Bun.sleep(5)
+    h.button('Clear').click()
+    expect(slots()[0].querySelector<HTMLElement>('.qg-load-image')?.hidden).toBe(false)
+    expect(slots()[1].querySelector('img')?.alt).toBe('Selected portrait')
   } finally { h.cleanup() }
 })

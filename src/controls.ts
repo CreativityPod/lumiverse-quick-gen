@@ -40,13 +40,14 @@ export function workflowSelectors(panel: HTMLElement, step: Step, catalog: Catal
 
 export interface ImageRow { field: FieldControl; group: HTMLElement }
 
-export function workflowFields(step: Step, connection: Connection | undefined, workflow: Workflow | undefined, changed: (immediate?: boolean) => void, gallery: ReturnType<typeof inputGallery>) {
+export function workflowFields(step: Step, connection: Connection | undefined, workflow: Workflow | undefined, changed: (immediate?: boolean) => void, gallery: ReturnType<typeof inputGallery>, separateImages = false) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
   const imageRows: ImageRow[] = []
   const fields = el('details')
   fields.open = true
-  fields.append(el('summary', `Workflow fields · ${controls.length}`))
-  if (!controls.length) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
+  const count = separateImages ? controls.filter(field => !field.inputImage).length : controls.length
+  fields.append(el('summary', `Workflow fields · ${count}`))
+  if (!count) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
   for (const field of controls) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
     if (field.inputImage && (connection?.inputImages !== undefined || field.options.length) && isPortraitFile(value) && !field.options.includes(value)) {
@@ -95,10 +96,10 @@ export function workflowFields(step: Step, connection: Connection | undefined, w
       row.append(button)
     }
     group.append(row)
-    fields.append(group)
+    if (!separateImages) fields.append(group)
     imageRows.push({ field, group })
   }
-  return { fields, imageRows }
+  return { fields, imageRows, count }
 }
 
 export function runOptions(advanced: HTMLElement, step: Step, kind: MediaKind, workflow: Workflow | undefined, changed: () => void) {

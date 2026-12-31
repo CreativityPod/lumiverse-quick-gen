@@ -1,6 +1,7 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
-import { emptyStep, isPortraitFile, sceneDefaults, sceneWorkflow, supportsSourceImage, workflows, type Asset, type SceneCatalog } from './model'
+import { emptyStep, sceneDefaults, sceneWorkflow, workflows, type Asset, type SceneCatalog } from './model'
+import { sceneGuidance, sceneReferences } from './scene-references'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { generationProgress } from './progress'
@@ -108,27 +109,29 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     const preferenceHint = el('small', '', 'qg-scene-preferences')
     preferenceHint.setAttribute('role', 'status')
     let saveRevision = 0
-    async function remember() {
+    async function remember(contextOnly = false) {
       if (!current() || !cardId) return
       const revision = ++saveRevision
       const { connectionId, workflowId, presetId } = step
       const connection = data.catalog.connections.find(c => c.id === connectionId)
       const workflow = workflows(connection).find(w => w.id === workflowId)
-      if (!workflow?.config.field_mappings.some(m => m.mappedAs === 'positive_prompt')) {
+      if (!contextOnly && !workflow?.config.field_mappings.some(m => m.mappedAs === 'positive_prompt')) {
         preferenceHint.textContent = 'Select a compatible workflow to save these choices.'
         return
       }
       preferenceHint.textContent = 'Saving choices for this character…'
       try {
-        await request('qg_scene_save', { cardId, selection: { connectionId, workflowId, presetId } })
-        if (current() && saveRevision === revision) preferenceHint.textContent = 'Connection, workflow and preset saved for this character.'
+        await request('qg_scene_save', contextOnly ? { cardId, contextMessages: limit } : { cardId, selection: { connectionId, workflowId, presetId } })
+        if (current() && saveRevision === revision) preferenceHint.textContent = contextOnly
+          ? 'Context message count saved for this character.' : 'Connection, workflow and preset saved for this character.'
       } catch {
         if (current() && saveRevision === revision) preferenceHint.textContent = 'Could not save these choices. You can still use them in this scene.'
       }
     }
     let asset: Asset | undefined
     let fieldsOpen: boolean | undefined
-    let characterId = source.characters[0]?.id ?? ''
+    let referencesOpen = true
+    const subjectsByInput = new Map<string, string>()
     const cast = new Set(source.characters.map(c => c.id))
     let limit = source.tracked ? 3 : 1
     let includeVisual = source.tracked
@@ -180,6 +183,8 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       }
       asset = undefined
       fieldsOpen = undefined
+      subjectsByInput.clear()
+      referencesOpen = true
       render()
       void remember()
     }
@@ -207,56 +212,101 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       form.append(excerpt)
       if (source.warning) form.append(el('p', source.warning))
       if (source.tracked) {
-        form.append(control('Context messages · ending at this reply', select([1,2,3,4,5,6,7,8,9,10].map(n => ({ value: String(n), label: String(n) })), String(limit), v => { limit = Number(v) })))
+        const context = control('Context messages · ending at this reply', select(
+          [1,2,3,4,5,6,7,8,9,10].map(n => ({ value: String(n), label: String(n) })), String(limit),
+          v => { limit = Number(v); void remember(true) },
+        ))
+        context.className = 'qg-scene-context'
+        form.append(context)
         form.append(checkbox('Include tracked scene details', includeVisual, v => { includeVisual = v }))
         const subjects = el('div', '', 'qg-reference-buttons')
         for (const c of source.characters) subjects.append(checkbox(c.name, cast.has(c.id), selected => {
-          if (selected) cast.add(c.id)
-          else cast.delete(c.id)
-          if (!cast.has(characterId)) changePerson([...cast][0] ?? '')
-          else render()
+          if (selected) {
+            cast.add(c.id)
+            if (source.characters.length === 1 && subjectsByInput.size === 1) subjectsByInput.clear()
+          } else cast.delete(c.id)
+          render()
         }))
         form.append(subjects, details('Tracked scene details', source.visual))
       } else form.append(checkbox('Use this message only', confirmed, v => { confirmed = v }))
 
-      function changePerson(id: string) {
-        characterId = id
-        for (const [key, value] of Object.entries(step.fields)) if (isPortraitFile(value)) delete step.fields[key]
-        step.source = 'none'
-        asset = undefined
-        render()
-      }
-      const supports = supportsSourceImage(workflow)
-      const mapped = workflowFields(step, connection, workflow, changed => { if (changed) render() }, gallery)
-      const fields = mapped.imageRows.map(row => row.field)
-      mapped.fields.open = fieldsOpen ?? fields.length > 0
+      const mapped = workflowFields(step, connection, workflow, changed => { if (changed) render() }, gallery, true)
+      mapped.fields.open = fieldsOpen ?? false
       mapped.fields.ontoggle = () => { if (mapped.fields.isConnected) fieldsOpen = mapped.fields.open }
+      const references = sceneReferences(workflow, mapped.imageRows, subjectsByInput, cast)
       let browser: HTMLButtonElement | undefined
       const hint = el('small')
-      if (supports || fields.length) {
-        form.append(el('strong', 'Reference image'))
-        if (cast.size > 1) form.append(control('Reference character', select(source.characters.filter(c => cast.has(c.id)).map(c => ({ value: c.id, label: c.name })), characterId, changePerson)))
-        if (supports) {
-          const bar = el('div', '', 'qg-reference-row')
-          browser = el('button', 'Image Browser', 'qg-outline')
-          browser.onclick = async () => {
-            try {
-              const result = await picker.pick(step.source)
-              if (result && current()) { asset = result; step.source = result.id; render() }
-            } catch (e) { failed(e) }
+      if (references.length && connection && workflow) {
+        const section = el('details', '', 'qg-scene-references')
+        section.open = referencesOpen
+        section.ontoggle = () => { if (section.isConnected) referencesOpen = section.open }
+        section.append(el('summary', 'Reference images · ' + references.length))
+        const people = source.characters.filter(c => cast.has(c.id))
+        for (const [index, ref] of references.entries()) {
+          const card = el('div', '', 'qg-scene-slot')
+          const title = 'Reference ' + (index + 1)
+          card.setAttribute('role', 'group')
+          card.setAttribute('aria-label', title)
+          const header = el('div', '', 'qg-slot-heading')
+          const heading = el('strong', title)
+          header.append(heading)
+          if (source.characters.length === 1 && references.length === 1 && ref.characterId) header.append(el('span', people[0].name))
+          else if (people.length) {
+            const subject = select([{ value: '', label: 'No character' }, ...people.map(c => ({ value: c.id, label: c.name }))],
+              ref.characterId, id => { subjectsByInput.set(ref.key, id); render() })
+            subject.querySelector('select')!.setAttribute('aria-label', title + ' character')
+            header.append(control('Character', subject))
           }
-          if (asset) {
-            const img = el('img')
-            img.src = '/api/v1/images/' + encodeURIComponent(asset.id) + '?size=sm'
-            img.alt = 'Image Browser reference'
-            const clear = el('button', 'Clear')
-            clear.onclick = () => { step.source = 'none'; asset = undefined; render() }
-            bar.append(img, clear)
+          card.append(header)
+          if (ref.browser) {
+            const bar = el('div', '', 'qg-reference-row')
+            browser = el('button', 'Image Browser', 'qg-outline')
+            browser.onclick = async () => {
+              try {
+                const result = await picker.pick(step.source)
+                if (result && current()) { asset = result; step.source = result.id; render() }
+              } catch (e) { failed(e) }
+            }
+            if (asset) {
+              const img = el('img')
+              img.src = '/api/v1/images/' + encodeURIComponent(asset.id) + '?size=sm'
+              img.alt = 'Image Browser reference'
+              const clear = el('button', 'Clear')
+              clear.onclick = () => { step.source = 'none'; asset = undefined; render() }
+              bar.append(img, clear)
+            }
+            bar.append(browser, hint)
+            card.append(bar)
           }
-          bar.append(browser, hint)
-          form.append(bar)
+          if (ref.row) {
+            const { group } = ref.row
+            const override = ref.browser && !!asset
+            if (override) {
+              group.querySelector<HTMLElement>('.qg-load-image')!.hidden = true
+              heading.textContent = title + ' · ' + ref.row.field.label
+            }
+            const assignment = !override && ref.characterId && connection.portraitOrigin && connection.canPreviewInputs !== false
+              ? action<Assignment | null>('assignment', { characterId: ref.characterId, origin: connection.portraitOrigin })
+                .catch(error => { if (group.isConnected) failed(error); return null })
+              : undefined
+            portraitFiles(step, connection, [ref.row], gallery, request, () => {
+              if (step.source === 'none') asset = undefined
+              render()
+            }, assignment)
+            card.append(group)
+          }
+          section.append(card)
         }
-        form.append(checkbox('Use reference for identity and scene for clothing and pose', guide, v => { guide = v }))
+        if (mapped.imageRows.length) {
+          const refresh = el('button', 'Refresh ComfyUI images', 'qg-outline')
+          refresh.onclick = () => run('Refreshing images…', async () => {
+            connection.inputImages = await request<string[]>('qg_refresh_input_images', { connectionId: connection.id, workflowId: workflow.id }, 40000)
+            if (current()) render()
+          })
+          section.append(refresh)
+        }
+        section.append(checkbox('Use references for identity and the scene for clothing and pose', guide, v => { guide = v }))
+        form.append(section)
       }
       if (preset?.mode === 'parsed_custom') form.append(instructions)
       build.textContent = preset?.mode === 'custom' ? 'Apply Prompt' : 'Generate Prompt'
@@ -268,26 +318,11 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         negative.value = step.negativePrompt
         form.append(negativeGroup)
       }
-      if (fields.length && connection && workflow) {
-        const assignment = characterId && connection.portraitOrigin && connection.canPreviewInputs !== false
-          ? action<Assignment | null>('assignment', { characterId, origin: connection.portraitOrigin })
-            .catch(error => { if (mapped.fields.isConnected) failed(error); return null })
-          : undefined
-        portraitFiles(step, connection, mapped.imageRows, gallery, request, () => {
-          if (step.source === 'none') asset = undefined
-          render()
-        }, assignment)
-        const refresh = el('button', 'Refresh ComfyUI images')
-        refresh.onclick = () => run('Refreshing images…', async () => {
-          connection.inputImages = await request<string[]>('qg_refresh_input_images', { connectionId: connection.id, workflowId: workflow.id }, 40000)
-          if (current()) render()
-        })
-        mapped.fields.append(refresh)
-      }
       const options = el('details')
       options.append(el('summary', 'Run options'))
       runOptions(options, step, 'image', workflow, () => {})
-      form.append(mapped.fields, options)
+      if (mapped.count) form.append(mapped.fields)
+      form.append(options)
       const problem = !workflow ? 'Choose a saved ComfyUI workflow.' : !workflow.config.field_mappings.some(m => m.mappedAs === 'positive_prompt') ? 'Map a positive prompt in ImgGen.' : ''
       message(problem || (step.prompt ? 'Review the draft before generating. Changes to scene inputs require a new prompt.' : 'Preview only · The original reply stays unchanged.'), !!problem)
       update = () => {
@@ -297,20 +332,16 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         if (browser) {
           picker.update(browser, hint)
           if (!data.canReadImages) { browser.disabled = true; hint.textContent = 'Grant QuickGen Images permission.' }
-          else if (!browser.disabled && fields.some(f => f.semantic === 'init_image')) hint.textContent = 'Choosing a library image overrides the mapped Load Image field.'
+          else if (!browser.disabled && asset) hint.textContent = asset.original_filename
+          else if (!browser.disabled && mapped.imageRows.some(r => r.field.semantic === 'init_image')) hint.textContent = 'Choose a library image to replace the ComfyUI input below.'
         }
       }
       update()
       build.onclick = () => run(preset?.mode === 'custom' ? 'Resolving preset…' : 'Generating prompt with SCE…', async () => {
-        const hasReference = !!asset || fields.some(field => {
-          const file = String(step.fields[field.key] ?? field.value).trim()
-          return !!file && (isPortraitFile(file) || !field.options.length || field.options.includes(file))
-        })
         const result = await action<{ prompt: string; negativePrompt: string }>('prompt', { input: {
           instructions: preset?.prompt, negativePrompt: preset?.negativePrompt, mode: preset?.mode,
-          characterIds: [...cast], limit, includeVisual, messageOnly: !source.tracked, extra: preset?.mode === 'parsed_custom' ? directions.value : '',
-          hasReference,
-          referenceCharacterId: characterId, guideReference: guide,
+          characterIds: [...cast], limit, includeVisual, messageOnly: !source.tracked,
+          ...sceneGuidance(references, step, source.characters, guide, preset?.mode === 'parsed_custom' ? directions.value : ''),
         } })
         if (!current()) return
         positive.value = step.prompt = result.prompt
@@ -366,10 +397,11 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       if (!current()) return
       data = result
       const { catalog, selection } = data
+      if (source.tracked) limit = data.contextMessages ?? 3
       Object.assign(step, sceneDefaults(catalog, selection))
       step.negativePrompt = catalog.presets.find(p => p.id === step.presetId)?.negativePrompt ?? ''
       preferenceHint.textContent = !cardId ? 'No active character card. Choices apply to this scene only.'
-        : !selection ? 'Changes to connection, workflow and preset are saved for this character.'
+        : !selection ? 'Connection, workflow, preset and context count are saved for this character.'
         : selection.connectionId !== step.connectionId || selection.workflowId !== step.workflowId || selection.presetId !== step.presetId
           ? 'Some saved choices are unavailable. Review the replacements before generating.'
           : 'Using this character’s saved connection, workflow and preset.'
