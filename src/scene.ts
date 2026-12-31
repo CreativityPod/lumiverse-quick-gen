@@ -1,6 +1,7 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
 import { emptyStep, sceneDefaults, sceneWorkflow, workflows, type Asset, type SceneCatalog } from './model'
+import { scenePortraits } from './scene-portraits'
 import { sceneGuidance, sceneReferences } from './scene-references'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
@@ -131,6 +132,8 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     let asset: Asset | undefined
     let fieldsOpen: boolean | undefined
     let referencesOpen = true
+    const portraits = scenePortraits(step, request, (characterId, origin) =>
+      action<Assignment | null>('assignment', { characterId, origin }))
     const subjectsByInput = new Map<string, string>()
     const cast = new Set(source.characters.map(c => c.id))
     let limit = source.tracked ? 3 : 1
@@ -184,12 +187,14 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       asset = undefined
       fieldsOpen = undefined
       subjectsByInput.clear()
+      portraits.reset()
       referencesOpen = true
       render()
       void remember()
     }
     function render() {
       gallery.close()
+      portraits.beginRender()
       form.replaceChildren()
       const { catalog } = data
       const connection = catalog.connections.find(c => c.id === step.connectionId)
@@ -272,7 +277,12 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
               img.src = '/api/v1/images/' + encodeURIComponent(asset.id) + '?size=sm'
               img.alt = 'Image Browser reference'
               const clear = el('button', 'Clear')
-              clear.onclick = () => { step.source = 'none'; asset = undefined; render() }
+              clear.onclick = () => {
+                portraits.clear(ref.key, ref.characterId)
+                step.source = 'none'
+                asset = undefined
+                render()
+              }
               bar.append(img, clear)
             }
             bar.append(browser, hint)
@@ -285,14 +295,15 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
               group.querySelector<HTMLElement>('.qg-load-image')!.hidden = true
               heading.textContent = title + ' · ' + ref.row.field.label
             }
-            const assignment = !override && ref.characterId && connection.portraitOrigin && connection.canPreviewInputs !== false
-              ? action<Assignment | null>('assignment', { characterId: ref.characterId, origin: connection.portraitOrigin })
-                .catch(error => { if (group.isConnected) failed(error); return null })
-              : undefined
+            const portrait = portraits.reference(connection, ref.key, ref.characterId, override, () => {
+              if (ref.browser) { step.source = 'none'; asset = undefined }
+              render()
+            }, () => update())
             portraitFiles(step, connection, [ref.row], gallery, request, () => {
+              if (!Object.hasOwn(step.fields, ref.key)) portraits.clear(ref.key, ref.characterId)
               if (step.source === 'none') asset = undefined
               render()
-            }, assignment)
+            }, portrait)
             card.append(group)
           }
           section.append(card)
@@ -301,7 +312,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
           const refresh = el('button', 'Refresh ComfyUI images', 'qg-outline')
           refresh.onclick = () => run('Refreshing images…', async () => {
             connection.inputImages = await request<string[]>('qg_refresh_input_images', { connectionId: connection.id, workflowId: workflow.id }, 40000)
-            if (current()) render()
+            if (current()) { portraits.refresh(); render() }
           })
           section.append(refresh)
         }
@@ -327,8 +338,8 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       message(problem || (step.prompt ? 'Review the draft before generating. Changes to scene inputs require a new prompt.' : 'Preview only · The original reply stays unchanged.'), !!problem)
       update = () => {
         form.disabled = busy || picker.busy
-        generate.disabled = !!problem || !confirmed || !step.prompt.trim() || form.disabled
-        build.disabled = !confirmed || !preset?.prompt?.trim() || form.disabled
+        generate.disabled = portraits.pending || !!problem || !confirmed || !step.prompt.trim() || form.disabled
+        build.disabled = portraits.pending || !confirmed || !preset?.prompt?.trim() || form.disabled
         if (browser) {
           picker.update(browser, hint)
           if (!data.canReadImages) { browser.disabled = true; hint.textContent = 'Grant QuickGen Images permission.' }
@@ -341,7 +352,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         const result = await action<{ prompt: string; negativePrompt: string }>('prompt', { input: {
           instructions: preset?.prompt, negativePrompt: preset?.negativePrompt, mode: preset?.mode,
           characterIds: [...cast], limit, includeVisual, messageOnly: !source.tracked,
-          ...sceneGuidance(references, step, source.characters, guide, preset?.mode === 'parsed_custom' ? directions.value : ''),
+          ...sceneGuidance(references, portraits.selection(), source.characters, guide, preset?.mode === 'parsed_custom' ? directions.value : ''),
         } })
         if (!current()) return
         positive.value = step.prompt = result.prompt
@@ -367,7 +378,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         jobId = uid()
         message('Generating scene…')
         progress.show(status, jobId, chatId)
-        const result = await request<{ imageId: string }>('qg_scene_generate', { jobId, chatId, selection: { ...step, composition: '' } }, (step.timeoutSeconds + 60) * 1000)
+        const result = await request<{ imageId: string }>('qg_scene_generate', { jobId, chatId, selection: { ...portraits.selection(), composition: '' } }, (step.timeoutSeconds + 60) * 1000)
         if (!current()) return
         progress.clear()
         const completed = jobId

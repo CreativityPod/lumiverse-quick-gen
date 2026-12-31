@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.4.2
+**Current version:** 0.4.3
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -26,7 +26,7 @@ Click the turn and swipe heading, **Additional instructions**, **Positive prompt
 
 Under **Reference images**, each workflow input appears once. The initial image accepts **Image Browser**. Each custom **Load Image** input has its own ComfyUI file control and supports **Saved Portraits** when configured. Mapping both roles to the same input puts both choices together. Clearing the browser image restores the file control.
 
-For workflows with multiple references, choose a character for each input or leave **No character** for a pose or background. The first reference starts with the first cast member and additional inputs start unassigned. Changing a character keeps the selected image. With identity guidance enabled, **Generate Prompt** includes the assignments in the instructions for a chat-aware preset. The workflow determines how the images affect the output.
+For workflows with multiple references, choose a character for each input or leave **No character** for a pose or background. The first reference starts with the first cast member and additional inputs start unassigned. Changing a character updates their automatic Living Cast portrait and keeps any image you selected manually. With identity guidance enabled, **Generate Prompt** includes the assignments in the instructions for a chat-aware preset. The workflow determines how the images affect the output.
 
 - **Generate Prompt** uses chat-aware Main Preset instructions with SCE's tracking connection. The message count includes the selected reply and stops there. Adjust the cast, tracked details and directions before generating.
 - **Apply Prompt** fills a Custom preset without an LLM call. **Manual prompt** lets you enter the prompt yourself. Scene supports the SCE visual macro at the selected checkpoint. Other live macros require plain-text replacements.
@@ -36,7 +36,11 @@ For workflows with multiple references, choose a character for each input or lea
 
 In the drawer, Portrait and Scene, expose a standard ComfyUI Load Image node's image input as a custom field. Grant QuickGen CORS Proxy access and install ComfyUI-LivingCast on that server. Open **Reference images** in Scene or **Workflow fields** in Portrait and the drawer. Click **Saved Portraits** directly below the Load Image input you want to fill. Select a thumbnail and confirm **Use image**. The preview and **Clear portrait** appear under that same input. Other image fields keep their values. QuickGen verifies the server-relative path before submission. Saved portrait choices are temporary and do not become defaults for other subjects.
 
-Portrait and Scene can also use the current Living Cast assignment when its server origin matches. Map `init_image` to enable Image Browser instead or alongside the custom field. A library override takes precedence on the mapped input. Selecting a portrait for the same field removes the override.
+Scene automatically loads the selected character’s Living Cast portrait for each eligible input, including the first character when Scene opens. The assignment comes from the current chat in this browser. The ComfyUI address must match the Living Cast server, including the host and port. If the portrait is missing or unavailable, check the workflow input or choose an image manually.
+
+**Clear portrait** returns to the workflow input and pauses automatic selection for that character on that input. **No character** removes an automatic portrait. **Restore Living Cast portrait** replaces a manual selection or restores a cleared portrait when the character has a valid assignment. These changes apply only to this Scene dialog.
+
+Portrait also offers the current Living Cast assignment when its server address matches. Map `init_image` to enable Image Browser instead or alongside the custom field. A library override takes precedence on the mapped input. Selecting a portrait for the same field removes the override.
 
 ## Features
 
@@ -79,6 +83,7 @@ During portrait generation, outside clicks are ignored. Select **×** or **Cance
 
 ## Version history
 
+- **0.4.3** — Scene loads the assigned Living Cast portrait per reference and lets you clear, override or restore it independently.
 - **0.4.2** — Scene groups reference images by workflow input and remembers your connection, workflow, Main Preset and context count per character card on your account. Collapse the selected reply, instructions and prompt editors independently.
 - **0.4.1** — Moved Saved Portraits under each Load Image input in Workflow fields and removed the duplicate label and Target field selector.
 - **0.4.0** — Generate a scene from a selected reply with SCE 1.12.0. Added Saved Portraits to compatible workflows in the drawer, Portrait and Scene.

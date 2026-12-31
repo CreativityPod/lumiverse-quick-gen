@@ -1,4 +1,4 @@
-// QuickGen 0.4.2 — generated from src/.
+// QuickGen 0.4.3 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;

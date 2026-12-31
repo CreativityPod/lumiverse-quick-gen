@@ -1,4 +1,4 @@
-// QuickGen 0.4.2 — generated from src/.
+// QuickGen 0.4.3 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -233,7 +233,7 @@ function runOptions(advanced, step, kind, workflow, changed) {
 }
 
 // src/portrait-files.ts
-function portraitFiles(step, connection, rows, gallery, request, changed, assignment) {
+function portraitFiles(step, connection, rows, gallery, request, changed, source) {
   if (connection.canPreviewInputs === false)
     return;
   const ids = { connectionId: connection.id, workflowId: step.workflowId };
@@ -265,6 +265,8 @@ function portraitFiles(step, connection, rows, gallery, request, changed, assign
       };
       buttons.append(b);
       return b;
+    }, clearButton = function() {
+      button("Clear portrait", () => apply(""));
     }, preview = function(filename, title, use) {
       const img = el("img");
       img.alt = title;
@@ -282,6 +284,11 @@ function portraitFiles(step, connection, rows, gallery, request, changed, assign
         img.remove();
         hint.textContent = "Portrait unavailable. Choose a saved portrait or refresh ComfyUI.";
       });
+    }, showCurrent = function() {
+      if (!current)
+        return;
+      clearButton();
+      preview(current, "Selected portrait");
     };
     const section = el("div", "", "qg-files");
     const info = el("div");
@@ -301,17 +308,63 @@ function portraitFiles(step, connection, rows, gallery, request, changed, assign
         gallery.open(step, { ...field, options: files }, undefined, browse, apply);
     });
     browse.setAttribute("aria-haspopup", "dialog");
-    if (current)
-      button("Clear portrait", () => apply(""));
+    const scene = source && "load" in source ? source : undefined;
     if (override)
       hint.textContent = "Choosing a portrait replaces the source override.";
     info.append(buttons, hint);
     section.append(info);
     group.append(section);
-    if (current)
-      preview(current, "Selected portrait");
-    else if (assignment)
-      Promise.resolve(assignment).then((assigned) => {
+    if (!scene?.automatic)
+      showCurrent();
+    if (scene) {
+      const input = group.querySelector(".qg-load-image input, .qg-load-image select");
+      const initial = input.value;
+      const status = el("small");
+      status.setAttribute("role", "status");
+      info.append(status);
+      if (scene.automatic)
+        status.textContent = "Checking Living Cast portrait…";
+      scene.load.then((portrait) => {
+        if (!group.isConnected)
+          return;
+        status.textContent = "";
+        if (!portrait) {
+          if (scene.automatic) {
+            showCurrent();
+            status.textContent = "No Living Cast portrait assigned on this server. Using the workflow input.";
+          }
+          scene.accept();
+          return;
+        }
+        if (!scene.automatic || input.value !== initial) {
+          button("Restore Living Cast portrait", scene.restore);
+          scene.accept();
+          return;
+        }
+        const { filename, name, preview: src } = portrait;
+        if (input.tagName === "SELECT" && ![...input.options].some((o) => o.value === filename)) {
+          const option = el("option", filename);
+          option.value = filename;
+          input.prepend(option);
+        }
+        input.value = filename;
+        const image = el("img");
+        image.alt = name + " · Living Cast portrait";
+        image.src = src;
+        section.prepend(image);
+        info.prepend(el("strong", image.alt));
+        clearButton();
+        scene.accept(filename);
+      }).catch(() => {
+        if (!group.isConnected)
+          return;
+        if (scene.automatic)
+          showCurrent();
+        status.textContent = "Living Cast portrait unavailable. Choose a reference manually.";
+        scene.accept();
+      });
+    } else if (!current && source && "origin" in source)
+      Promise.resolve(source).then((assigned) => {
         if (!assigned || assigned.origin !== connection.portraitOrigin || !group.isConnected)
           return;
         const file = portraitFolder + assigned.image;
@@ -322,6 +375,84 @@ function portraitFiles(step, connection, rows, gallery, request, changed, assign
         preview(file, assigned.name + " · current Living Cast portrait", use);
       });
   }
+}
+
+// src/scene-portraits.ts
+function scenePortraits(step, request, assignment) {
+  const cleared = new Map;
+  const lookups = new Map;
+  let automatic = {};
+  let pending = 0;
+  async function lookup(connection, key, characterId, origin) {
+    const workflowId = step.workflowId;
+    const assigned = await assignment(characterId, origin);
+    if (!assigned || assigned.origin !== origin || lookups.get(key)?.characterId !== characterId || connection.id !== step.connectionId || workflowId !== step.workflowId)
+      return null;
+    const filename = portraitFolder + assigned.image;
+    if (!isPortraitFile(filename))
+      throw new Error("Invalid Living Cast portrait.");
+    const preview = await request("qg_preview_input_image", { connectionId: connection.id, workflowId, fieldKey: key, filename }, 1e4);
+    return { filename, name: assigned.name, preview };
+  }
+  return {
+    reset() {
+      cleared.clear();
+      lookups.clear();
+    },
+    refresh() {
+      lookups.clear();
+    },
+    beginRender() {
+      automatic = {};
+      pending = 0;
+    },
+    get pending() {
+      return pending > 0;
+    },
+    selection() {
+      return { ...step, fields: { ...automatic, ...step.fields } };
+    },
+    clear(key, characterId) {
+      cleared.set(key, characterId);
+    },
+    reference(connection, key, characterId, override, restore, update) {
+      if (cleared.get(key) !== characterId)
+        cleared.delete(key);
+      if (lookups.get(key)?.characterId !== characterId)
+        lookups.delete(key);
+      const origin = connection.portraitOrigin;
+      if (!origin || !characterId || connection.canPreviewInputs === false)
+        return;
+      const auto = !override && !cleared.has(key) && !Object.hasOwn(step.fields, key);
+      const fields = automatic;
+      if (auto)
+        pending++;
+      let entry = lookups.get(key);
+      if (!entry) {
+        entry = { characterId, load: lookup(connection, key, characterId, origin) };
+        lookups.set(key, entry);
+      }
+      return {
+        automatic: auto,
+        load: entry.load,
+        accept(filename) {
+          if (!auto || fields !== automatic)
+            return;
+          if (filename)
+            fields[key] = filename;
+          pending--;
+          update();
+        },
+        restore() {
+          if (fields !== automatic)
+            return;
+          cleared.delete(key);
+          delete step.fields[key];
+          restore();
+        }
+      };
+    }
+  };
 }
 
 // src/scene-references.ts
@@ -794,6 +925,7 @@ function sceneDialog(ctx, request, uid) {
     let asset;
     let fieldsOpen;
     let referencesOpen = true;
+    const portraits = scenePortraits(step, request, (characterId, origin) => action("assignment", { characterId, origin }));
     const subjectsByInput = new Map;
     const cast = new Set(source.characters.map((c) => c.id));
     let limit = source.tracked ? 3 : 1;
@@ -864,12 +996,14 @@ function sceneDialog(ctx, request, uid) {
       asset = undefined;
       fieldsOpen = undefined;
       subjectsByInput.clear();
+      portraits.reset();
       referencesOpen = true;
       render();
       remember();
     }
     function render() {
       gallery.close();
+      portraits.beginRender();
       form.replaceChildren();
       const { catalog } = data;
       const connection = catalog.connections.find((c) => c.id === step.connectionId);
@@ -982,6 +1116,7 @@ function sceneDialog(ctx, request, uid) {
               img.alt = "Image Browser reference";
               const clear = el("button", "Clear");
               clear.onclick = () => {
+                portraits.clear(ref.key, ref.characterId);
                 step.source = "none";
                 asset = undefined;
                 render();
@@ -998,16 +1133,20 @@ function sceneDialog(ctx, request, uid) {
               group.querySelector(".qg-load-image").hidden = true;
               heading.textContent = title + " · " + ref.row.field.label;
             }
-            const assignment = !override && ref.characterId && connection.portraitOrigin && connection.canPreviewInputs !== false ? action("assignment", { characterId: ref.characterId, origin: connection.portraitOrigin }).catch((error) => {
-              if (group.isConnected)
-                failed(error);
-              return null;
-            }) : undefined;
+            const portrait = portraits.reference(connection, ref.key, ref.characterId, override, () => {
+              if (ref.browser) {
+                step.source = "none";
+                asset = undefined;
+              }
+              render();
+            }, () => update());
             portraitFiles(step, connection, [ref.row], gallery, request, () => {
+              if (!Object.hasOwn(step.fields, ref.key))
+                portraits.clear(ref.key, ref.characterId);
               if (step.source === "none")
                 asset = undefined;
               render();
-            }, assignment);
+            }, portrait);
             card.append(group);
           }
           section.append(card);
@@ -1016,8 +1155,10 @@ function sceneDialog(ctx, request, uid) {
           const refresh = el("button", "Refresh ComfyUI images", "qg-outline");
           refresh.onclick = () => run("Refreshing images…", async () => {
             connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
-            if (current())
+            if (current()) {
+              portraits.refresh();
               render();
+            }
           });
           section.append(refresh);
         }
@@ -1048,8 +1189,8 @@ function sceneDialog(ctx, request, uid) {
       message(problem || (step.prompt ? "Review the draft before generating. Changes to scene inputs require a new prompt." : "Preview only · The original reply stays unchanged."), !!problem);
       update = () => {
         form.disabled = busy || picker.busy;
-        generate.disabled = !!problem || !confirmed || !step.prompt.trim() || form.disabled;
-        build.disabled = !confirmed || !preset?.prompt?.trim() || form.disabled;
+        generate.disabled = portraits.pending || !!problem || !confirmed || !step.prompt.trim() || form.disabled;
+        build.disabled = portraits.pending || !confirmed || !preset?.prompt?.trim() || form.disabled;
         if (browser) {
           picker.update(browser, hint);
           if (!data.canReadImages) {
@@ -1071,7 +1212,7 @@ function sceneDialog(ctx, request, uid) {
           limit,
           includeVisual,
           messageOnly: !source.tracked,
-          ...sceneGuidance(references, step, source.characters, guide, preset?.mode === "parsed_custom" ? directions.value : "")
+          ...sceneGuidance(references, portraits.selection(), source.characters, guide, preset?.mode === "parsed_custom" ? directions.value : "")
         } });
         if (!current())
           return;
@@ -1099,7 +1240,7 @@ function sceneDialog(ctx, request, uid) {
         jobId = uid();
         message("Generating scene…");
         progress.show(status, jobId, chatId);
-        const result = await request("qg_scene_generate", { jobId, chatId, selection: { ...step, composition: "" } }, (step.timeoutSeconds + 60) * 1000);
+        const result = await request("qg_scene_generate", { jobId, chatId, selection: { ...portraits.selection(), composition: "" } }, (step.timeoutSeconds + 60) * 1000);
         if (!current())
           return;
         progress.clear();

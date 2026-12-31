@@ -4,7 +4,7 @@ import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { setup } from '../src/frontend'
 import { emptyStep, portraitInput, portraitReferencePrompt } from '../src/model'
 
-async function harness(canReadImages = false) {
+async function harness(canReadImages = false, portraits = ['a'.repeat(64) + ' (1).png']) {
   const dom = new JSDOM('<main></main>')
   Object.assign(globalThis, { document: dom.window.document, HTMLElement: dom.window.HTMLElement, HTMLVideoElement: dom.window.HTMLVideoElement })
   const drawer = document.querySelector('main')!
@@ -68,7 +68,7 @@ async function harness(canReadImages = false) {
     chat: { appendMessage: async (chatId: string, message: unknown) => { inserted.push({ chatId, message }); return { id: 'inserted' } } },
     permissions: { has: (permission: string) => permission === 'chat_mutation' || permission === 'image_gen' || permission === 'cors_proxy' || (canReadImages && permission === 'images') },
     cors: async (url: string) => url.endsWith('/api/livingcast/portraits')
-      ? { status: 200, body: JSON.stringify({ portraits: ['a'.repeat(64) + ' (1).png'] }) }
+      ? { status: 200, body: JSON.stringify({ portraits }) }
       : ({ status: 200, encoding: 'base64', body: '/9j/AA==', headers: { 'content-type': 'image/jpeg' } }),
     images: {
       list: async () => ({ data: [] }),
@@ -447,10 +447,10 @@ test('Scene uses the selected Main Preset once, reviews a literal prompt and ins
     expect(document.querySelector('article')!.textContent).toContain('Turn 7 · Swipe 2')
     h.edit(h.workflow(), 'ref')
     await Bun.sleep(5)
-    expect(h.button('Use Ada’s portrait').closest('details')?.open).toBe(true)
-    expect(h.button('Saved Portraits').closest('.qg-image-field')).toBe(h.button('Use Ada’s portrait').closest('.qg-image-field'))
-    h.button('Use Ada’s portrait').click()
-    await Bun.sleep(5)
+    const group = h.button('Saved Portraits').closest('.qg-image-field')!
+    expect(group.querySelector('input')!.value).toBe('LivingCast/portraits/' + filename)
+    expect(group.querySelector('img')!.alt).toBe('Ada · Living Cast portrait')
+    expect(h.button('Restore Living Cast portrait')).toBeUndefined()
     expect(h.button('Clear portrait').closest('details')?.open).toBe(true)
     const editor = document.querySelector<HTMLTextAreaElement>('article textarea[aria-label="Positive prompt"]')!
     editor.closest('details')!.open = false
@@ -717,5 +717,142 @@ test('Scene groups independent references, preserving image choices when charact
     h.button('Clear').click()
     expect(slots()[0].querySelector<HTMLElement>('.qg-load-image')?.hidden).toBe(false)
     expect(slots()[1].querySelector('img')?.alt).toBe('Selected portrait')
+  } finally { h.cleanup() }
+})
+
+test('Scene applies Living Cast per input, preserves overrides and restores the selected character on demand', async () => {
+  const ada = 'a'.repeat(64) + '.png', bea = 'b'.repeat(64) + '.jpg'
+  const folder = 'LivingCast/portraits/'
+  const h = await harness(true, [ada, bea])
+  const prefix = 'quick_gen:scene:'
+  const envelope = { version: 1, requester: 'story_continuity_engine', chatId: 'chat', requestId: 'assigned' }
+  const characters = [{ id: 'a', name: 'Ada' }, { id: 'b', name: 'Bea' }, { id: 'c', name: 'Cam' }]
+  const slots = () => [...document.querySelectorAll<HTMLElement>('article .qg-scene-slot')]
+  const field = (i: number) => slots()[i].querySelector<HTMLInputElement | HTMLSelectElement>('.qg-load-image input, .qg-load-image select')!
+  const subject = (i: number) => slots()[i].querySelector<HTMLSelectElement>('.qg-slot-heading select')!
+  const button = (i: number, label: string) => [...slots()[i].querySelectorAll('button')].find(b => b.textContent === label)
+  const settle = () => Bun.sleep(5)
+  const choose = async (i: number, id: string) => { h.edit(subject(i), id); await settle() }
+  const restore = async (i: number) => { button(i, 'Restore Living Cast portrait')!.click(); await settle() }
+  h.events.set(prefix + 'action', new Set([m => {
+    const person = characters.find(c => c.id === m.characterId)
+    const data = person && person.id !== 'c' ? { name: person.name, origin: m.origin, image: person.id === 'a' ? ada : bea } : null
+    h.emit(prefix + 'response', { ...envelope, actionId: m.actionId, data })
+  }]))
+  try {
+    h.storage.set('scene-card-card-ada.json', { connectionId: 'conn', workflowId: 'multi', presetId: 'main' })
+    h.emit(prefix + 'request', { ...envelope, source: { label: 'Turn 3', swipeId: 0, text: 'At dusk', tracked: true, visual: '', characters } })
+    await settle()
+    expect(field(0).value).toBe(folder + ada)
+    expect(field(1).value).toBe('face.png')
+    await choose(1, 'b')
+    expect(field(1).value).toBe(folder + bea)
+    await choose(0, 'b')
+    expect(field(0).value).toBe(folder + bea)
+    await choose(0, 'c')
+    expect(field(0).value).toBe('pose.png')
+    expect(button(0, 'Restore Living Cast portrait')).toBeUndefined()
+    await choose(0, 'a')
+    await choose(0, '')
+    expect(field(0).value).toBe('pose.png')
+    await choose(0, 'a')
+    button(0, 'Clear portrait')!.click()
+    await settle()
+    expect(field(0).value).toBe('pose.png')
+    await choose(1, 'a')
+    expect(field(0).value).toBe('pose.png')
+    await restore(0)
+    expect(field(0).value).toBe(folder + ada)
+    h.edit(field(0), 'other.png')
+    await choose(0, 'b')
+    expect(field(0).value).toBe('other.png')
+    await restore(0)
+    expect(field(0).value).toBe(folder + bea)
+    button(1, 'Saved Portraits')!.click()
+    await settle()
+    document.querySelectorAll<HTMLButtonElement>('.qg-gallery-grid button')[1].click()
+    h.button('Use image').click()
+    await settle()
+    expect(field(1).value).toBe(folder + bea)
+    await choose(1, 'c')
+    await choose(1, 'a')
+    expect(field(1).value).toBe(folder + bea)
+    h.announce()
+    await h.pick('manual-photo')
+    await choose(0, 'a')
+    expect(slots()[0].querySelector('img')?.getAttribute('src')).toContain('manual-photo')
+    await restore(1)
+    expect(field(1).value).toBe(folder + ada)
+    expect(slots()[0].querySelector('img')?.getAttribute('src')).toContain('manual-photo')
+    await restore(0)
+    expect(slots()[0].querySelector('img')?.alt).toBe('Ada · Living Cast portrait')
+    await choose(1, 'b')
+    h.edit(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Positive prompt"]')!, 'At dusk')
+    h.button('Generate Image').click()
+    await settle()
+    expect(h.calls[0].source_image_id).toBeUndefined()
+    expect(h.calls[0].parameters.comfyui_field_values).toMatchObject({ init_image: folder + ada, custom: { '6:image': folder + bea } })
+    expect(JSON.stringify([...h.storage.values()])).not.toContain(folder)
+    h.finish()
+    await settle()
+  } finally { h.cleanup() }
+})
+
+test('Scene ignores late, wrong-server and unavailable Living Cast portraits', async () => {
+  const ada = 'a'.repeat(64) + '.png', bea = 'b'.repeat(64) + '.png'
+  const h = await harness(true, [ada, bea])
+  const prefix = 'quick_gen:scene:'
+  const envelope = { version: 1, requester: 'story_continuity_engine', chatId: 'chat', requestId: 'delayed' }
+  const characters = ['Ada', 'Bea', 'Other server', 'Deleted'].map(name => ({ name, id: name }))
+  const field = () => document.querySelector<HTMLInputElement>('article .qg-load-image input')!
+  const subject = () => document.querySelector<HTMLSelectElement>('article .qg-slot-heading select')!
+  const waiting: (() => void)[] = []
+  h.events.set(prefix + 'action', new Set([m => {
+    const data = { name: m.characterId, origin: m.characterId === 'Other server' ? 'http://localhost:8189' : m.origin,
+      image: m.characterId === 'Deleted' ? 'c'.repeat(64) + '.png' : m.characterId === 'Ada' ? ada : bea }
+    const reply = () => h.emit(prefix + 'response', { ...envelope, actionId: m.actionId, data })
+    if (m.characterId === 'Ada') waiting.push(reply)
+    else reply()
+  }]))
+  try {
+    h.emit(prefix + 'request', { ...envelope, source: { label: 'Turn 3', swipeId: 0, text: 'At dusk', tracked: true, visual: '', characters } })
+    await Bun.sleep(5)
+    h.edit(h.workflow(), 'ref')
+    h.edit(document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Positive prompt"]')!, 'At dusk')
+    expect(h.button('Generate Image').disabled).toBe(true)
+    expect(h.button('Generate Prompt').disabled).toBe(true)
+    h.edit(subject(), 'Bea')
+    await Bun.sleep(5)
+    expect(h.button('Generate Image').disabled).toBe(false)
+    expect(field().value).toBe('LivingCast/portraits/' + bea)
+    waiting.shift()!()
+    await Bun.sleep(5)
+    expect(field().value).toBe('LivingCast/portraits/' + bea)
+    h.edit(subject(), 'Other server')
+    await Bun.sleep(5)
+    expect(field().value).toBe('original.png')
+    expect(h.button('Restore Living Cast portrait')).toBeUndefined()
+    h.edit(subject(), 'Deleted')
+    await Bun.sleep(5)
+    expect(field().value).toBe('original.png')
+    expect(document.querySelector('.qg-scene-slot')!.textContent).toContain('Living Cast portrait unavailable')
+    expect(h.button('Saved Portraits').disabled).toBe(false)
+    expect(h.button('Generate Prompt').disabled).toBe(false)
+    h.edit(h.workflow(), 'default')
+    h.edit(h.workflow(), 'ref')
+    expect(h.button('Generate Prompt').disabled).toBe(true)
+    h.edit(field(), 'my-choice.png')
+    waiting.shift()!()
+    await Bun.sleep(5)
+    expect(field().value).toBe('my-choice.png')
+    expect(h.button('Generate Prompt').disabled).toBe(false)
+    expect(h.button('Restore Living Cast portrait')).toBeTruthy()
+    h.edit(h.workflow(), 'default')
+    h.edit(h.workflow(), 'ref')
+    h.button('Cancel').click()
+    waiting.shift()!()
+    await Bun.sleep(5)
+    expect(document.querySelector('.qg-scene-slot')).toBeNull()
+    expect(h.calls).toHaveLength(0)
   } finally { h.cleanup() }
 })

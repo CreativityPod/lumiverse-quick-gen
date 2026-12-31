@@ -1,5 +1,6 @@
 import { el, type ImageRow } from './controls'
 import { portraitFolder, isPortraitFile, type Step, type Connection } from './model'
+import type { ScenePortrait } from './scene-portraits'
 import type { inputGallery } from './input-gallery'
 
 export type Assignment = { origin: string; image: string; name: string }
@@ -7,7 +8,7 @@ export type Request = <T>(type: string, payload?: Record<string, unknown>, timeo
 
 // Bind each gallery to its own Load Image field, including manual filename inputs.
 export function portraitFiles(step: Step, connection: Connection, rows: ImageRow[], gallery: ReturnType<typeof inputGallery>,
-  request: Request, changed: () => void, assignment?: Assignment | Promise<Assignment | null>) {
+  request: Request, changed: () => void, source?: Assignment | ScenePortrait) {
   if (connection.canPreviewInputs === false) return
   const ids = { connectionId: connection.id, workflowId: step.workflowId }
   const previews = new Map<string, Promise<string>>()
@@ -47,7 +48,8 @@ export function portraitFiles(step: Step, connection: Connection, rows: ImageRow
       if (files.length) gallery.open(step, { ...field, options: files }, undefined, browse, apply)
     })
     browse.setAttribute('aria-haspopup', 'dialog')
-    if (current) button('Clear portrait', () => apply(''))
+    const scene = source && 'load' in source ? source : undefined
+    function clearButton() { button('Clear portrait', () => apply('')) }
     if (override) hint.textContent = 'Choosing a portrait replaces the source override.'
     info.append(buttons, hint)
     section.append(info)
@@ -64,8 +66,57 @@ export function portraitFiles(step: Step, connection: Connection, rows: ImageRow
       void previews.get(filename)!.then(src => { img.src = src; if (use) use.disabled = false })
         .catch(() => { img.remove(); hint.textContent = 'Portrait unavailable. Choose a saved portrait or refresh ComfyUI.' })
     }
-    if (current) preview(current, 'Selected portrait')
-    else if (assignment) void Promise.resolve(assignment).then(assigned => {
+    function showCurrent() {
+      if (!current) return
+      clearButton()
+      preview(current, 'Selected portrait')
+    }
+    if (!scene?.automatic) showCurrent()
+    if (scene) {
+      const input = group.querySelector<HTMLInputElement | HTMLSelectElement>('.qg-load-image input, .qg-load-image select')!
+      const initial = input.value
+      const status = el('small')
+      status.setAttribute('role', 'status')
+      info.append(status)
+      if (scene.automatic) status.textContent = 'Checking Living Cast portrait…'
+      void scene.load.then(portrait => {
+        if (!group.isConnected) return
+        status.textContent = ''
+        if (!portrait) {
+          if (scene.automatic) {
+            showCurrent()
+            status.textContent = 'No Living Cast portrait assigned on this server. Using the workflow input.'
+          }
+          scene.accept()
+          return
+        }
+        // A filename can be mid-edit before its change event fires.
+        if (!scene.automatic || input.value !== initial) {
+          button('Restore Living Cast portrait', scene.restore)
+          scene.accept()
+          return
+        }
+        const { filename, name, preview: src } = portrait
+        if (input.tagName === 'SELECT' && ![...(input as HTMLSelectElement).options].some(o => o.value === filename)) {
+          const option = el('option', filename)
+          option.value = filename
+          input.prepend(option)
+        }
+        input.value = filename
+        const image = el('img')
+        image.alt = name + ' · Living Cast portrait'
+        image.src = src
+        section.prepend(image)
+        info.prepend(el('strong', image.alt))
+        clearButton()
+        scene.accept(filename)
+      }).catch(() => {
+        if (!group.isConnected) return
+        if (scene.automatic) showCurrent()
+        status.textContent = 'Living Cast portrait unavailable. Choose a reference manually.'
+        scene.accept()
+      })
+    } else if (!current && source && 'origin' in source) void Promise.resolve(source).then(assigned => {
       if (!assigned || assigned.origin !== connection.portraitOrigin || !group.isConnected) return
       const file = portraitFolder + assigned.image
       if (!isPortraitFile(file)) return
