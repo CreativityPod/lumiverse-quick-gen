@@ -120,7 +120,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
   expect(root.querySelectorAll('.qg-step')).toHaveLength(1)
   const buttons = [...root.querySelectorAll('button')]
   expect(buttons.map((button) => button.textContent)).toEqual([
-    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['', 'Refresh ComfyUI images'] : []), 'Generate video',
+    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['Saved Portraits', '', 'Refresh ComfyUI images'] : []), 'Generate video',
   ])
   const imageLabels = [...root.querySelectorAll('label')].filter((label) => label.textContent?.startsWith('image ·'))
   expect(imageLabels).toHaveLength(custom ? 1 : 0)

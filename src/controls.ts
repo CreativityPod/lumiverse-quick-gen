@@ -1,5 +1,5 @@
 import type { inputGallery } from './input-gallery'
-import { fieldControls, workflows, type Catalog, type Connection, type MediaKind, type Scalar, type Step, type Workflow } from './model'
+import { isPortraitFile, fieldControls, workflows, type Catalog, type Connection, type MediaKind, type Scalar, type Step, type Workflow } from './model'
 
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
   const node = document.createElement(tag)
@@ -46,6 +46,7 @@ export function workflowFields(step: Step, connection: Connection | undefined, w
   if (!controls.length) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
   for (const field of controls) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
+    if (field.inputImage && isPortraitFile(value) && !field.options.includes(value)) field.options = [value, ...field.options]
     const update = (value: Scalar) => { step.fields[field.key] = value; changed(field.imageChoice) }
     let node: HTMLElement
     if (field.inputImage && connection?.inputImages !== undefined) {

@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.3.1
+**Current version:** 0.4.0
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -13,6 +13,20 @@ Before installing, use a Lumiverse v1.2.4 or later build that includes QuickGen 
 3. Enable QuickGen and grant the **Image Generation** and **Images** permissions. To add results to chat, also grant **Chat Mutation**.
 
 To update QuickGen, replace the installed extension files with the latest version, then reload the extension and refresh Lumiverse. Preserve the extension's saved user data when updating.
+
+## Generate a scene from chat
+
+With Story Continuity Engine 1.12.0 or later enabled, click **Generate Scene with QuickGen** on an assistant reply. Review the selected message and swipe, choose a workflow and Main Preset, then select a reference if needed.
+
+- **Generate Prompt** uses chat-aware Main Preset instructions with SCE's tracking connection. The message count includes the selected reply and stops there. Adjust the cast, tracked details and directions before generating.
+- **Apply Prompt** fills a Custom preset without an LLM call. **Manual prompt** lets you enter the prompt yourself. Scene supports the SCE visual macro at the selected checkpoint. Other live macros require plain-text replacements.
+- **Generate Image** submits the reviewed text with native rewriting disabled. **Regenerate** retains your edits. Save the preview or use **Insert into chat** to append a new message. The original reply stays unchanged.
+
+### Saved Portraits
+
+In the drawer, Portrait and Scene, expose a standard ComfyUI Load Image node's image input as a custom field. Grant QuickGen CORS Proxy access and install ComfyUI-LivingCast on that server. Choose the target field if there are several, then open **Saved Portraits** and confirm **Use image**. QuickGen verifies the server-relative path before submission. Saved portrait choices are temporary and do not become defaults for other subjects.
+
+Portrait and Scene can also use the current Living Cast assignment when its server origin matches. Map `init_image` to enable Image Browser instead or alongside the custom field. A library override takes precedence on the mapped input. Selecting a portrait for the same field removes the override.
 
 ## Features
 
@@ -55,6 +69,7 @@ During portrait generation, outside clicks are ignored. Select **×** or **Cance
 
 ## Version history
 
+- **0.4.0** — Generate a scene from a selected reply with SCE 1.12.0. Added Saved Portraits to compatible workflows in the drawer, Portrait and Scene.
 - **0.3.1** — Added a searchable thumbnail gallery beside Load Image dropdowns in the drawer and Portrait. Portrait uses the reference prompt when a Load Image field supplies an image.
 
 - **0.3.0** — Added Image Browser references to Living Cast portraits, separate character and reference prompts, and reference restoration on Regenerate with SCE 1.11.3.

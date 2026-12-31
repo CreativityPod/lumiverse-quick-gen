@@ -44,11 +44,15 @@ async function harness(canReadImages = false) {
     } },
   ]
   const selection = { kind: 'image', outputTarget: 'chat_attachment', step: { ...emptyStep('image'), prompt: 'Drawer', connectionId: 'conn', workflowId: 'default' } }
+  const inserted: any[] = []
   const storage = new Map<string, any>([['selection.json', selection]])
   const connection = { id: 'conn', name: 'ComfyUI', provider: 'comfyui', metadata: { comfyui_workflows: workflows } }
   ;(globalThis as any).spindle = {
-    permissions: { has: (permission: string) => permission === 'image_gen' || permission === 'cors_proxy' || (canReadImages && permission === 'images') },
-    cors: async () => ({ status: 200, encoding: 'base64', body: '/9j/AA==', headers: { 'content-type': 'image/jpeg' } }),
+    chat: { appendMessage: async (chatId: string, message: unknown) => { inserted.push({ chatId, message }); return { id: 'inserted' } } },
+    permissions: { has: (permission: string) => permission === 'chat_mutation' || permission === 'image_gen' || permission === 'cors_proxy' || (canReadImages && permission === 'images') },
+    cors: async (url: string) => url.endsWith('/api/livingcast/portraits')
+      ? { status: 200, body: JSON.stringify({ portraits: ['a'.repeat(64) + ' (1).png'] }) }
+      : ({ status: 200, encoding: 'base64', body: '/9j/AA==', headers: { 'content-type': 'image/jpeg' } }),
     images: {
       list: async () => ({ data: [] }),
       get: async (id: string, options: { userId: string }) => id === 'missing' || options.userId !== 'alice' ? null
@@ -59,7 +63,7 @@ async function harness(canReadImages = false) {
       setJson: async (path: string, value: any) => storage.set(path, structuredClone(value)),
     },
     imageGen: {
-      getPromptPresets: async () => ({ activeId: 'main', activeConnectionId: 'conn', presets: [{ id: 'main', name: 'Main', mode: 'parsed_custom' }] }),
+      getPromptPresets: async () => ({ activeId: 'main', activeConnectionId: 'conn', presets: [{ id: 'main', name: 'Main', mode: 'parsed_custom', prompt: 'Use cinematic style', negativePrompt: 'text' }] }),
       listConnections: async () => [connection],
       getConnection: async () => connection,
       cancelNative: async (job: string) => { cancelled.push(job); return true },
@@ -100,6 +104,7 @@ async function harness(canReadImages = false) {
         return () => events.get(name)!.delete(callback)
       }, emit,
     },
+    permissions: { getGranted: async () => ['chat_mutation'] },
     getActiveChat: () => ({ chatId }),
     onBackendMessage(callback: typeof receive) { receive = callback; return () => {} },
     sendToBackend(payload: any) { void send(structuredClone(payload), 'alice') },
@@ -130,7 +135,7 @@ async function harness(canReadImages = false) {
     return request
   }
   await Bun.sleep(1)
-  return { open, positive, workflow, button, edit, switchChat, cleanup, results, calls, cancelled, bar, events, progress,
+  return { inserted, open, positive, workflow, button, edit, switchChat, cleanup, results, calls, cancelled, bar, events, progress,
     finish: () => finish(), fail: () => fail(), storage, selection, drawer, announce, pick, requests, cancellations, emit }
 }
 
@@ -403,5 +408,79 @@ test('drawer and portrait galleries select the intended LoadImage and keep separ
     click('.qg-portrait .qg-preview-button')
     h.switchChat()
     expect(document.querySelector('article')).toBeNull()
+  } finally { h.cleanup() }
+})
+
+test('Scene uses the selected Main Preset once, reviews a literal prompt and inserts only on demand', async () => {
+  const h = await harness(true)
+  const prefix = 'quick_gen:scene:'
+  const envelope = { version: 1, requester: 'story_continuity_engine', chatId: 'chat', requestId: 'scene' }
+  const actions: any[] = []
+  const filename = 'a'.repeat(64) + ' (1).png'
+  h.events.set(prefix + 'action', new Set([m => {
+    actions.push(m)
+    const data = m.action === 'assignment' ? { image: filename, name: 'Ada', origin: m.origin }
+      : { prompt: 'Draft', negativePrompt: 'text' }
+    h.emit(prefix + 'response', { ...envelope, actionId: m.actionId, data })
+  }]))
+  try {
+    h.emit(prefix + 'request', { ...envelope, source: { label: 'Turn 7', swipeId: 1, text: 'Ada waved.', tracked: true, visual: 'Blue coat', characters: [{ id: 'a', name: 'Ada' }] } })
+    await Bun.sleep(5)
+    expect(document.querySelector('article')!.textContent).toContain('Turn 7 · Swipe 2')
+    h.edit(h.workflow(), 'ref')
+    await Bun.sleep(5)
+    h.button('Use Ada’s portrait').click()
+    await Bun.sleep(5)
+    h.button('Generate Prompt').click()
+    await Bun.sleep(5)
+    expect(actions.find(a => a.action === 'prompt').input).toMatchObject({ mode: 'parsed_custom', instructions: 'Use cinematic style', hasReference: true, characterIds: ['a'], limit: 3 })
+    const prompt = document.querySelectorAll<HTMLTextAreaElement>('article textarea')[1]!
+    expect(prompt.value).toBe('Draft')
+    h.edit(prompt, 'Reviewed')
+    h.button('Generate Image').click()
+    await Bun.sleep(5)
+    expect(actions.at(-1).action).toBe('check')
+    expect(h.calls[0]).toMatchObject({ prompt: 'Reviewed', skipParse: true, promptMode: 'custom', parameters: { comfyui_field_values: { init_image: 'LivingCast/portraits/' + filename } } })
+    expect(h.calls[0].source_image_id).toBeUndefined()
+    expect(h.calls[0].promptPresetId).toBeUndefined()
+    h.finish()
+    await Bun.sleep(5)
+    expect(h.inserted).toHaveLength(0)
+    expect(document.querySelector('article .qg-scene-preview img')!.getAttribute('src')).toBe('/api/v1/images/output')
+    h.button('Insert into chat').click()
+    await Bun.sleep(5)
+    expect(h.inserted).toHaveLength(1)
+    expect(h.storage.get('selection.json')).toEqual(h.selection)
+    expect(h.storage.has('portrait-workflows.json')).toBe(false)
+    h.button('Regenerate').click()
+    await Bun.sleep(5)
+    expect(h.calls[1].prompt).toBe('Reviewed')
+    h.switchChat()
+    await Bun.sleep(2)
+    expect(h.cancelled).toEqual([h.calls[1].clientJobId])
+    h.finish()
+  } finally { h.cleanup() }
+})
+
+test('Saved Portraits gallery handles a path missing from the dropdown without changing future subjects', async () => {
+  const h = await harness()
+  const path = 'LivingCast/portraits/' + 'a'.repeat(64) + ' (1).png'
+  try {
+    await h.open('Ada', 'Blue coat')
+    h.edit(h.workflow(), 'files')
+    h.button('Saved Portraits').click()
+    await Bun.sleep(5)
+    document.querySelector<HTMLButtonElement>('.qg-gallery-grid button')!.click()
+    h.button('Use image').click()
+    expect(h.positive().value).toBe(portraitReferencePrompt)
+    h.button('Generate image').click()
+    await Bun.sleep(5)
+    expect(h.calls[0].parameters.comfyui_field_values.custom['7:image']).toBe(path)
+    h.finish()
+    await Bun.sleep(5)
+    expect(h.results.at(-1).reference.files['7:image']).toBe(path)
+    expect(JSON.stringify(h.storage.get('portrait-workflows.json'))).not.toContain(path)
+    await h.open('Fenn', 'Different subject')
+    expect(h.positive().value).toBe('Different subject')
   } finally { h.cleanup() }
 })

@@ -1,3 +1,5 @@
+import { portraitFiles, type Assignment } from './portrait-files'
+import { isPortraitFile } from './model'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { generationProgress } from './progress'
@@ -14,8 +16,9 @@ interface PortraitRequest {
   chatId: string
   name: string
   prompt: string
+  assignment?: Assignment
   editedPrompt?: string
-  reference?: { imageId?: string; prompt: string; connectionId: string; workflowId: string }
+  reference?: { imageId?: string; files?: Record<string, string>; prompt: string; connectionId: string; workflowId: string }
 }
 type Request = <T>(type: string, payload?: Record<string, unknown>, timeout?: number) => Promise<T>
 
@@ -166,6 +169,9 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       const draft = drafts.get(key(next))
       const saved = data.preferences.find(p => p.connectionId === next.connectionId && p.workflowId === next.workflowId)
       step = draft?.step ?? { ...next, ...saved, fields: { ...saved?.fields } }
+      if (!draft && restored?.connectionId === step.connectionId && restored.workflowId === step.workflowId) {
+        for (const [k, v] of Object.entries(restored.files ?? {})) if (isPortraitFile(v)) step.fields[k] = v
+      }
       composition = draft?.composition ?? saved?.composition ?? portraitComposition
       render()
     }
@@ -195,6 +201,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         referenceMode = usingReference || imageFields.some(field => {
           const value = step.fields[field.key] ?? field.value
           if (typeof value !== 'string' || !value.trim()) return false
+          if (isPortraitFile(value)) return true
           if (connection?.inputImages !== undefined || field.options.length) return field.options.includes(value)
           return true
         })
@@ -287,9 +294,14 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       }
 
       const { fields, controls } = workflowFields(step, connection, workflow, imageChanged => {
-        if (imageChanged) { syncPrompt(); validate() }
+        if (imageChanged) { syncPrompt(); validate(); if (form.querySelector('.qg-files img')) render() }
       }, gallery)
       if (connection && workflow && controls.some(field => field.inputImage)) {
+        const referenceSection = form.querySelector('.qg-reference') ?? form
+        referenceSection.append(portraitFiles(step, connection, controls, gallery, request, () => {
+          if (step.source === 'none') { referenceId = ''; reference = undefined }
+          render()
+        }, incoming.assignment))
         const refresh = el('button', 'Refresh ComfyUI images')
         refresh.type = 'button'
         refresh.onclick = async () => {
@@ -345,10 +357,12 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         active = undefined
         picker.destroy()
         modal.dismiss()
+        const files = Object.fromEntries(Object.entries(step.fields).filter(([, value]) => isPortraitFile(value)))
         // Older SCE versions understand only the character draft.
         reply('selected', {
           imageId: result.imageId, editedPrompt: description,
           ...(referenceMode && { reference: {
+            ...(Object.keys(files).length && { files }),
             ...(step.source !== 'none' && { imageId: step.source }), prompt: referencePrompt, connectionId: step.connectionId, workflowId: step.workflowId,
           } }),
         })

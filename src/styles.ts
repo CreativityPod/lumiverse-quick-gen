@@ -66,4 +66,15 @@ export const styles = `
 .qg-portrait .qg-cancel-question {margin-top:16px}
 .qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}
+.qg-files:not(:empty) {margin:12px 0}
+.qg-scene fieldset>strong {display:block;margin:14px 0 7px}
+.qg-scene .qg-excerpt,.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
+.qg-scene details.qg-scene-info[open] {display:block}
+.qg-scene .qg-check {display:flex;align-items:center;gap:6px;margin:10px 0}
+.qg-scene .qg-reference-buttons {margin:6px 0 12px}
+.qg-scene .qg-reference-buttons[hidden] {display:none}
+.qg-scene-preview img {display:block;max-width:100%;max-height:440px;margin:10px auto;object-fit:contain}
+.qg-scene-preview a {color:var(--lumiverse-primary);margin-right:16px}
+.qg-scene .qg-reference-row {overflow-wrap:anywhere;font-size:13px}
+.qg-scene .qg-actions {flex-wrap:wrap}
 `

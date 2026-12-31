@@ -16,6 +16,7 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
   let handle!: (message: unknown, userId: string) => Promise<void>
   let allowProxy = false
   let previewType = 'image/jpeg'
+  let portraits: string[] = []
   let schema: unknown = [['new.png'], { image_upload: true }]
   ;(globalThis as any).spindle = {
     permissions: { has: (permission: string) => permission !== 'cors_proxy' || allowProxy },
@@ -32,6 +33,7 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
     },
     cors: async (url: string, options: any) => {
       urls.push(url)
+      if (url.endsWith('/api/livingcast/portraits')) return { status: 200, body: JSON.stringify({ portraits }) }
       if (options.responseType === 'arraybuffer') {
         return { status: 200, encoding: 'base64', body: '/9j/AA==', headers: { 'content-type': previewType } }
       }
@@ -89,4 +91,25 @@ test('refreshes ComfyUI input images per user and uses the refreshed choices for
   expect((await start('new.png')).ok).toBe(true)
   expect(calls[0].parameters.comfyui_field_values.custom).toEqual({ '2:image': 'new.png' })
   expect(connection).toEqual(original)
+
+  // An input omitted by /object_info/LoadImage must still exist on this server.
+  const file = 'a'.repeat(64) + ' (2).png'
+  const path = 'LivingCast/portraits/' + file
+  portraits = ['../' + file]
+  expect((await send('qg_saved_portraits', ids)).ok).toBe(false)
+  portraits = [file]
+  expect((await send('qg_saved_portraits', ids)).result).toEqual([path])
+  previewType = 'image/jpeg'
+  expect((await preview(path)).ok).toBe(true)
+  expect(urls.at(-1)).toContain('subfolder=LivingCast%2Fportraits')
+  expect((await preview('LivingCast/portraits/../' + file)).ok).toBe(false)
+  portraits = []
+  expect((await start(path)).error).toContain('Portrait unavailable')
+  expect(calls).toHaveLength(1)
+  portraits = [file]
+  expect((await start(path)).ok).toBe(true)
+  expect(calls[1].parameters.comfyui_field_values.custom).toEqual({ '2:image': path })
+  const selection = { kind: 'image', step: { ...ids, fields: { '2:image': path } } }
+  await send('qg_save', { selection })
+  expect(JSON.stringify(storage.get('alice:selection.json'))).not.toContain(file)
 })

@@ -1,3 +1,6 @@
+import { portraitFiles } from './portrait-files'
+import { sceneDialog } from './scene'
+import { withoutPortraits } from './model'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { portraitDialog } from './portrait'
@@ -47,6 +50,7 @@ export function setup(ctx: SpindleFrontendContext) {
   const progress = generationProgress(ctx)
   const gallery = inputGallery(ctx, request, showError)
   const portraits = portraitDialog(ctx, request, uid)
+  const scenes = sceneDialog(ctx, request, uid)
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload as { type?: string; job?: Job; requestId?: string; ok?: boolean; result?: unknown; error?: string }
     if (message.requestId) {
@@ -197,8 +201,12 @@ export function setup(ctx: SpindleFrontendContext) {
       updateBrowserControl()
       if (step.source !== 'none') panel.append(el('small', 'The source image override replaces the workflow’s Load Image value.'))
     }
-    const { fields, controls } = workflowFields(step, connection, workflow, changed, gallery)
+    const { fields, controls } = workflowFields(step, connection, workflow, imageChanged => {
+      changed(imageChanged)
+      if (imageChanged && panel.querySelector('.qg-files img')) render()
+    }, gallery)
     if (connection && workflow && controls.some((field) => field.inputImage)) {
+      panel.append(portraitFiles(step, connection, controls, gallery, request, () => { render(); changed(true) }))
       const refreshImages = button(refreshingInputImages ? 'Refreshing ComfyUI images…' : 'Refresh ComfyUI images', async () => {
         if (refreshingInputImages) return
         refreshingInputImages = true
@@ -372,6 +380,7 @@ export function setup(ctx: SpindleFrontendContext) {
     if (disposed) return
     state = next
     portraits.ready(next.supported, !!next.catalog)
+    scenes.ready(next.supported && !!next.catalog)
     unavailableMedia.clear()
     draft = clone(state.settings)
     const step = draft.step
@@ -382,8 +391,19 @@ export function setup(ctx: SpindleFrontendContext) {
     render()
     if (selectedDefault && state.selectedSource?.id !== step.source) loadSelectedSource(step)
   }
-  const offChat = ctx.events.on('CHAT_SWITCHED', () => { portraits.chatChanged(); gallery.close(); picker.cancel(); renderStatus() })
-  const offChatState = ctx.state?.subscribe('chat.active', () => { portraits.chatChanged(); gallery.close(); picker.cancel(); renderStatus() })
+  let lastChat = ctx.getActiveChat().chatId
+  function chatChanged() {
+    portraits.chatChanged(); scenes.chatChanged(); gallery.close(); picker.cancel()
+    const id = ctx.getActiveChat().chatId
+    if (draft && lastChat !== id) {
+      draft.step = withoutPortraits(draft.step)
+      draft.workflowImages = draft.workflowImages?.map(entry => withoutPortraits(entry))
+      render()
+    } else renderStatus()
+    lastChat = id
+  }
+  const offChat = ctx.events.on('CHAT_SWITCHED', chatChanged)
+  const offChatState = ctx.state?.subscribe('chat.active', chatChanged)
   const offConnections = ctx.events.on('IMAGE_GEN_CONNECTION_CHANGED', () => { if (savedLabel) savedLabel.textContent = 'Connections changed · click Refresh' })
   render()
   void refresh().catch((reason) => { error = reason instanceof Error ? reason.message : String(reason); render() })
@@ -392,6 +412,7 @@ export function setup(ctx: SpindleFrontendContext) {
     progress.clear()
     gallery.close()
     portraits.destroy()
+    scenes.destroy()
     picker.destroy()
     clearTimeout(saveTimer)
     for (const callback of pending.values()) { clearTimeout(callback.timer); callback.reject(new Error('QuickGen panel closed.')) }
