@@ -201,12 +201,12 @@ export function setup(ctx: SpindleFrontendContext) {
       updateBrowserControl()
       if (step.source !== 'none') panel.append(el('small', 'The source image override replaces the workflow’s Load Image value.'))
     }
-    const { fields, controls } = workflowFields(step, connection, workflow, imageChanged => {
+    const { fields, imageRows } = workflowFields(step, connection, workflow, imageChanged => {
       changed(imageChanged)
       if (imageChanged && panel.querySelector('.qg-files img')) render()
     }, gallery)
-    if (connection && workflow && controls.some((field) => field.inputImage)) {
-      panel.append(portraitFiles(step, connection, controls, gallery, request, () => { render(); changed(true) }))
+    if (connection && workflow && imageRows.length) {
+      portraitFiles(step, connection, imageRows, gallery, request, () => { render(); changed(true) })
       const refreshImages = button(refreshingInputImages ? 'Refreshing ComfyUI images…' : 'Refresh ComfyUI images', async () => {
         if (refreshingInputImages) return
         refreshingInputImages = true

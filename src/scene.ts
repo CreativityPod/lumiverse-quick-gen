@@ -1,6 +1,6 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, defaultSelection, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
-import { emptyStep, fieldControls, isPortraitFile, supportsSourceImage, workflows, type Asset, type PortraitCatalog } from './model'
+import { emptyStep, isPortraitFile, supportsSourceImage, workflows, type Asset, type PortraitCatalog } from './model'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { generationProgress } from './progress'
@@ -96,8 +96,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     const step = { ...emptyStep('image'), bypassLoras: true }
     let data: PortraitCatalog
     let asset: Asset | undefined
-    let targetKey = ''
-    let assignmentVersion = 0
+    let fieldsOpen: boolean | undefined
     let characterId = source.characters[0]?.id ?? ''
     const cast = new Set(source.characters.map(c => c.id))
     let limit = source.tracked ? 3 : 1
@@ -140,7 +139,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       Object.assign(step, { connectionId, workflowId, fields: {}, source: 'none', outputNodeId: '' })
       defaultSelection(step, data.catalog)
       asset = undefined
-      targetKey = ''
+      fieldsOpen = undefined
       render()
     }
     function render() {
@@ -187,30 +186,15 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         render()
       }
       const supports = supportsSourceImage(workflow)
-      const fields = fieldControls(workflow, connection?.inputImages).filter(f => f.inputImage)
+      const mapped = workflowFields(step, connection, workflow, changed => { if (changed) render() }, gallery)
+      const fields = mapped.imageRows.map(row => row.field)
+      mapped.fields.open = fieldsOpen ?? fields.length > 0
+      mapped.fields.ontoggle = () => { if (mapped.fields.isConnected) fieldsOpen = mapped.fields.open }
       let browser: HTMLButtonElement | undefined
       const hint = el('small')
       if (supports || fields.length) {
         form.append(el('strong', 'Reference image'))
         if (cast.size > 1) form.append(control('Reference character', select(source.characters.filter(c => cast.has(c.id)).map(c => ({ value: c.id, label: c.name })), characterId, changePerson)))
-        if (fields.length && connection && workflow) {
-          const slot = el('div')
-          form.append(slot)
-          const version = ++assignmentVersion
-          let assignment: Assignment | undefined
-          function files() {
-            slot.replaceChildren(portraitFiles(step, connection!, fields, gallery, request, () => {
-              if (step.source === 'none') asset = undefined
-              render()
-            }, assignment, targetKey, key => { targetKey = key }))
-          }
-          files()
-          if (characterId && connection.portraitOrigin && connection.canPreviewInputs !== false) {
-            void action<Assignment | null>('assignment', { characterId, origin: connection.portraitOrigin }).then(value => {
-              if (value && version === assignmentVersion && current() && slot.isConnected) { assignment = value; files() }
-            }).catch(failed)
-          }
-        }
         if (supports) {
           const bar = el('div', '', 'qg-reference-row')
           browser = el('button', 'Image Browser', 'qg-outline')
@@ -247,9 +231,15 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         negative.value = step.negativePrompt
         form.append(control('Negative prompt', negative))
       }
-      const mapped = workflowFields(step, connection, workflow, changed => { if (changed) render() }, gallery)
-      mapped.fields.open = false
       if (fields.length && connection && workflow) {
+        const assignment = characterId && connection.portraitOrigin && connection.canPreviewInputs !== false
+          ? action<Assignment | null>('assignment', { characterId, origin: connection.portraitOrigin })
+            .catch(error => { if (mapped.fields.isConnected) failed(error); return null })
+          : undefined
+        portraitFiles(step, connection, mapped.imageRows, gallery, request, () => {
+          if (step.source === 'none') asset = undefined
+          render()
+        }, assignment)
         const refresh = el('button', 'Refresh ComfyUI images')
         refresh.onclick = () => run('Refreshing images…', async () => {
           connection.inputImages = await request<string[]>('qg_refresh_input_images', { connectionId: connection.id, workflowId: workflow.id }, 40000)
@@ -275,12 +265,14 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       }
       update()
       build.onclick = () => run(preset?.mode === 'custom' ? 'Resolving preset…' : 'Generating prompt with SCE…', async () => {
-        const field = fields.find(f => f.key === targetKey) ?? fields[0]
-        const reference = field ? String(step.fields[field.key] ?? field.value).trim() : ''
+        const hasReference = !!asset || fields.some(field => {
+          const file = String(step.fields[field.key] ?? field.value).trim()
+          return !!file && (isPortraitFile(file) || !field.options.length || field.options.includes(file))
+        })
         const result = await action<{ prompt: string; negativePrompt: string }>('prompt', { input: {
           instructions: preset?.prompt, negativePrompt: preset?.negativePrompt, mode: preset?.mode,
           characterIds: [...cast], limit, includeVisual, messageOnly: !source.tracked, extra,
-          hasReference: !!asset || !!(reference && (isPortraitFile(reference) || !field.options.length || field.options.includes(reference))),
+          hasReference,
           referenceCharacterId: characterId, guideReference: guide,
         } })
         if (!current()) return

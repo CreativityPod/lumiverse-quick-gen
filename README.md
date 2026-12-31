@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.4.0
+**Current version:** 0.4.1
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -24,7 +24,7 @@ With Story Continuity Engine 1.12.0 or later enabled, click **Generate Scene wit
 
 ### Saved Portraits
 
-In the drawer, Portrait and Scene, expose a standard ComfyUI Load Image node's image input as a custom field. Grant QuickGen CORS Proxy access and install ComfyUI-LivingCast on that server. Choose the target field if there are several, then open **Saved Portraits** and confirm **Use image**. QuickGen verifies the server-relative path before submission. Saved portrait choices are temporary and do not become defaults for other subjects.
+In the drawer, Portrait and Scene, expose a standard ComfyUI Load Image node's image input as a custom field. Grant QuickGen CORS Proxy access and install ComfyUI-LivingCast on that server. Under **Workflow fields**, click **Saved Portraits** directly below the Load Image input you want to fill. Select a thumbnail and confirm **Use image**. The preview and **Clear portrait** appear under that same input. Other image fields keep their values. QuickGen verifies the server-relative path before submission. Saved portrait choices are temporary and do not become defaults for other subjects.
 
 Portrait and Scene can also use the current Living Cast assignment when its server origin matches. Map `init_image` to enable Image Browser instead or alongside the custom field. A library override takes precedence on the mapped input. Selecting a portrait for the same field removes the override.
 
@@ -33,7 +33,7 @@ Portrait and Scene can also use the current Living Cast assignment when its serv
 - **Image and video generation:** Run one saved ComfyUI workflow at a time with your chosen Main Preset.
 - **Workflow controls:** Adjust field values and optionally override the prompt. QuickGen saves the ComfyUI filename and source image override as you choose them and restores them when you return to that workflow and connection.
 - **Refresh QuickGen:** The top-level **Refresh** button saves your current selection, reloads connections, workflows, Main Presets, source images, and job status, and removes QuickGen preferences for deleted workflows or connections.
-- **Preview ComfyUI inputs** with the picture icon next to a Load Image dropdown in the drawer or Portrait. Search by filename or folder, select a tile and click **Use image**. **Cancel** leaves the field unchanged. The gallery opens on the current selection and loads up to 12 files per page. The existing CORS Proxy permission is required for previews.
+- **Preview ComfyUI inputs** with the picture icon next to a Load Image dropdown in the drawer, Portrait or Scene. Search by filename or folder, select a tile and click **Use image**. **Cancel** leaves the field unchanged. The gallery opens on the current selection and loads up to 12 files per page. The existing CORS Proxy permission is required for previews.
 - **ComfyUI input images:** In **Workflow fields**, click **Refresh ComfyUI images** to reload the filenames for `LoadImage` inputs exposed as custom fields. This requires the **CORS Proxy** permission from a Lumiverse admin and a ComfyUI endpoint that the host can reach without separate credentials. Refreshing keeps your saved workflow and field mappings intact.
 - **Source images:** Choose from up to 100 recent generated images from ImgGen and QuickGen, or select **Previous QuickGen image**, when the workflow supports an image source. Click **Refresh** to update the list.
 - **Image Browser integration:** Select **Image Browser** to browse generated images and uploads, search the full library, and choose one source image. Select **Use image** to confirm or **Cancel** to keep the current source. Image Browser v0.1.9 or later must be enabled with its **Images** permission; otherwise, the button is disabled.
@@ -69,6 +69,7 @@ During portrait generation, outside clicks are ignored. Select **×** or **Cance
 
 ## Version history
 
+- **0.4.1** — Moved Saved Portraits under each Load Image input in Workflow fields and removed the duplicate label and Target field selector.
 - **0.4.0** — Generate a scene from a selected reply with SCE 1.12.0. Added Saved Portraits to compatible workflows in the drawer, Portrait and Scene.
 - **0.3.1** — Added a searchable thumbnail gallery beside Load Image dropdowns in the drawer and Portrait. Portrait uses the reference prompt when a Load Image field supplies an image.
 

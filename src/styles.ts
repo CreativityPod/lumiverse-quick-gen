@@ -29,7 +29,8 @@ export const styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
-.qg-load-image {display:flex; align-items:flex-end; gap:6px; margin-bottom:16px; min-width:0}
+.qg-image-field {min-width:0; margin-bottom:16px}
+.qg-load-image {display:flex; align-items:flex-end; gap:6px; min-width:0}
 .qg-load-image label {min-width:0; flex:1; margin:0}
 .qg .qg-preview-button {display:grid; place-items:center; padding:8px; height:38px; width:38px}
 .qg-preview-button svg {width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round}
@@ -66,7 +67,12 @@ export const styles = `
 .qg-portrait .qg-cancel-question {margin-top:16px}
 .qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}
-.qg-files:not(:empty) {margin:12px 0}
+.qg-files {display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:7px; font-size:13px; overflow-wrap:anywhere}
+.qg-files>div {min-width:0; flex:1 1 160px}
+.qg-files img {width:52px; height:62px; object-fit:contain; border-radius:6px; background:var(--lumiverse-bg)}
+.qg-files strong,.qg-files small:not(:empty) {display:block; margin:4px 0; font-weight:500}
+.qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
+.qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
 .qg-scene fieldset>strong {display:block;margin:14px 0 7px}
 .qg-scene .qg-excerpt,.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
 .qg-scene details.qg-scene-info[open] {display:block}

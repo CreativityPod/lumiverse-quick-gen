@@ -293,15 +293,14 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         }
       }
 
-      const { fields, controls } = workflowFields(step, connection, workflow, imageChanged => {
+      const { fields, imageRows } = workflowFields(step, connection, workflow, imageChanged => {
         if (imageChanged) { syncPrompt(); validate(); if (form.querySelector('.qg-files img')) render() }
       }, gallery)
-      if (connection && workflow && controls.some(field => field.inputImage)) {
-        const referenceSection = form.querySelector('.qg-reference') ?? form
-        referenceSection.append(portraitFiles(step, connection, controls, gallery, request, () => {
+      if (connection && workflow && imageRows.length) {
+        portraitFiles(step, connection, imageRows, gallery, request, () => {
           if (step.source === 'none') { referenceId = ''; reference = undefined }
           render()
-        }, incoming.assignment))
+        }, incoming.assignment)
         const refresh = el('button', 'Refresh ComfyUI images')
         refresh.type = 'button'
         refresh.onclick = async () => {

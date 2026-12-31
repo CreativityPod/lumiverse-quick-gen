@@ -1,4 +1,4 @@
-// QuickGen 0.4.0 — generated from src/.
+// QuickGen 0.4.1 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -121,6 +121,7 @@ function workflowSelectors(panel, step, catalog, changeWorkflow) {
 }
 function workflowFields(step, connection, workflow, changed, gallery) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
+  const imageRows = [];
   const fields = el("details");
   fields.open = true;
   fields.append(el("summary", `Workflow fields · ${controls.length}`));
@@ -128,8 +129,9 @@ function workflowFields(step, connection, workflow, changed, gallery) {
     fields.append(el("small", "Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here."));
   for (const field of controls) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
-    if (field.inputImage && isPortraitFile(value) && !field.options.includes(value))
+    if (field.inputImage && (connection?.inputImages !== undefined || field.options.length) && isPortraitFile(value) && !field.options.includes(value)) {
       field.options = [value, ...field.options];
+    }
     const update = (value) => {
       step.fields[field.key] = value;
       changed(field.imageChoice);
@@ -161,9 +163,15 @@ function workflowFields(step, connection, workflow, changed, gallery) {
     if (field.semantic === "init_image" && step.source !== "none")
       (node.querySelector("select") ?? node).disabled = true;
     const label = control(field.label, node);
+    if (!field.inputImage) {
+      fields.append(label);
+      continue;
+    }
+    const group = el("div", "", "qg-image-field");
+    const row = el("div", "", "qg-load-image");
+    row.append(label);
     const dropdown = node.querySelector("select");
-    if (field.inputImage && dropdown) {
-      const row = el("div", "", "qg-load-image");
+    if (dropdown) {
       const button = el("button", "", "qg-preview-button");
       button.type = "button";
       button.title = connection?.canPreviewInputs === false ? "Grant QuickGen the CORS Proxy permission to preview ComfyUI images" : dropdown.disabled ? "A source image overrides this input" : !field.options.length ? "No input images to preview" : "Preview ComfyUI input images";
@@ -178,12 +186,13 @@ function workflowFields(step, connection, workflow, changed, gallery) {
       svg.append(path);
       button.append(svg);
       button.onclick = () => gallery.open(step, field, dropdown, button, update);
-      row.append(label, button);
-      fields.append(row);
-    } else
-      fields.append(label);
+      row.append(button);
+    }
+    group.append(row);
+    fields.append(group);
+    imageRows.push({ field, group });
   }
-  return { fields, controls };
+  return { fields, imageRows };
 }
 function runOptions(advanced, step, kind, workflow, changed) {
   const nodes = Object.entries(workflow?.config.workflow_api_json ?? {}).filter(([, node]) => /save|combine|preview|output/i.test(node.class_type));
@@ -205,39 +214,14 @@ function runOptions(advanced, step, kind, workflow, changed) {
 }
 
 // src/portrait-files.ts
-var targets = new WeakMap;
-function portraitFiles(step, connection, controls, gallery, request, changed, assigned, targetKey, onTarget) {
-  const images = controls.filter((f) => f.inputImage);
-  const section = el("section", "", "qg-reference qg-files");
-  if (!images.length || connection.canPreviewInputs === false)
-    return section;
-  let target = images.find((f) => f.key === (targetKey ?? targets.get(step))) ?? images[0];
-  if (images.length > 1) {
-    section.append(control("Target field", select(images.map((f) => ({ value: f.key, label: f.label })), target.key, (key) => {
-      target = images.find((f) => f.key === key);
-      targets.set(step, key);
-      onTarget?.(key);
-      paint();
-    })));
-  } else
-    section.append(el("span", target.label));
-  const row = el("div", "", "qg-reference-row");
-  section.append(row);
+function portraitFiles(step, connection, rows, gallery, request, changed, assignment) {
+  if (connection.canPreviewInputs === false)
+    return;
   const ids = { connectionId: connection.id, workflowId: step.workflowId };
-  function paint() {
-    row.replaceChildren();
-    const field = target;
-    const info = el("div");
-    const buttons = el("div", "", "qg-reference-buttons");
-    const hint = el("small");
-    hint.setAttribute("role", "status");
-    const override = field.semantic === "init_image" && step.source !== "none";
-    const value = step.fields[field.key] ?? field.value;
-    const current = !override && isPortraitFile(value) ? value : "";
-    const candidate = assigned?.origin === connection.portraitOrigin && assigned ? portraitFolder + assigned.image : "";
-    const proposed = isPortraitFile(candidate) ? candidate : "";
-    function apply(file) {
-      if (!section.isConnected || field !== target)
+  const previews = new Map;
+  for (const { field, group } of rows) {
+    let apply = function(file) {
+      if (!group.isConnected)
         return;
       if (override)
         step.source = "none";
@@ -246,10 +230,10 @@ function portraitFiles(step, connection, controls, gallery, request, changed, as
       else
         delete step.fields[field.key];
       changed();
-    }
-    function button(label, fn) {
+    }, button = function(label, fn) {
       const b = el("button", label, "qg-outline");
       b.type = "button";
+      b.setAttribute("aria-label", label + " for " + field.label);
       b.onclick = async () => {
         b.disabled = true;
         try {
@@ -262,18 +246,16 @@ function portraitFiles(step, connection, controls, gallery, request, changed, as
       };
       buttons.append(b);
       return b;
-    }
-    const preview = current || proposed;
-    if (preview) {
+    }, preview = function(filename, title, use) {
       const img = el("img");
-      img.alt = current ? "Selected portrait" : "Current Living Cast assignment";
-      row.append(img);
-      const title = current ? current === proposed ? assigned.name + " · selected portrait" : "Selected portrait" : assigned.name + " · current Living Cast portrait";
-      info.append(el("strong", title));
-      const use = proposed && !current ? button((override ? "Replace override with " : "Use ") + assigned.name + "’s portrait", () => apply(proposed)) : null;
+      img.alt = title;
+      section.prepend(img);
+      info.prepend(el("strong", title));
       if (use)
         use.disabled = true;
-      request("qg_preview_input_image", { ...ids, fieldKey: field.key, filename: preview }).then((src) => {
+      if (!previews.has(filename))
+        previews.set(filename, request("qg_preview_input_image", { ...ids, fieldKey: field.key, filename }));
+      previews.get(filename).then((src) => {
         img.src = src;
         if (use)
           use.disabled = false;
@@ -281,24 +263,46 @@ function portraitFiles(step, connection, controls, gallery, request, changed, as
         img.remove();
         hint.textContent = "Portrait unavailable. Choose a saved portrait or refresh ComfyUI.";
       });
-    }
+    };
+    const section = el("div", "", "qg-files");
+    const info = el("div");
+    const buttons = el("div", "", "qg-reference-buttons");
+    const hint = el("small");
+    hint.setAttribute("role", "status");
+    const override = field.semantic === "init_image" && step.source !== "none";
+    const value = step.fields[field.key] ?? field.value;
+    const current = !override && isPortraitFile(value) ? value : "";
     const browse = button("Saved Portraits", async () => {
       hint.textContent = "Loading portraits…";
       const files = await request("qg_saved_portraits", ids);
-      if (!browse.isConnected || field !== target)
+      if (!browse.isConnected)
         return;
       hint.textContent = files.length ? override ? "Use image replaces the source override." : "" : "No saved portraits on this server.";
       if (files.length)
         gallery.open(step, { ...field, options: files }, undefined, browse, apply);
     });
+    browse.setAttribute("aria-haspopup", "dialog");
     if (current)
       button("Clear portrait", () => apply(""));
-    hint.textContent = override ? "Choosing a portrait replaces the source override." : current ? current : "";
+    if (override)
+      hint.textContent = "Choosing a portrait replaces the source override.";
     info.append(buttons, hint);
-    row.append(info);
+    section.append(info);
+    group.append(section);
+    if (current)
+      preview(current, "Selected portrait");
+    else if (assignment)
+      Promise.resolve(assignment).then((assigned) => {
+        if (!assigned || assigned.origin !== connection.portraitOrigin || !group.isConnected)
+          return;
+        const file = portraitFolder + assigned.image;
+        if (!isPortraitFile(file))
+          return;
+        const use = button((override ? "Replace override with " : "Use ") + assigned.name + "’s portrait", () => apply(file));
+        buttons.prepend(use);
+        preview(file, assigned.name + " · current Living Cast portrait", use);
+      });
   }
-  paint();
-  return section;
 }
 
 // src/input-gallery.ts
@@ -697,8 +701,7 @@ function sceneDialog(ctx, request, uid) {
     const step = { ...emptyStep("image"), bypassLoras: true };
     let data;
     let asset;
-    let targetKey = "";
-    let assignmentVersion = 0;
+    let fieldsOpen;
     let characterId = source.characters[0]?.id ?? "";
     const cast = new Set(source.characters.map((c) => c.id));
     let limit = source.tracked ? 3 : 1;
@@ -759,7 +762,7 @@ function sceneDialog(ctx, request, uid) {
       Object.assign(step, { connectionId, workflowId, fields: {}, source: "none", outputNodeId: "" });
       defaultSelection(step, data.catalog);
       asset = undefined;
-      targetKey = "";
+      fieldsOpen = undefined;
       render();
     }
     function render() {
@@ -823,37 +826,22 @@ function sceneDialog(ctx, request, uid) {
         render();
       }
       const supports = supportsSourceImage(workflow);
-      const fields = fieldControls(workflow, connection?.inputImages).filter((f) => f.inputImage);
+      const mapped = workflowFields(step, connection, workflow, (changed) => {
+        if (changed)
+          render();
+      }, gallery);
+      const fields = mapped.imageRows.map((row) => row.field);
+      mapped.fields.open = fieldsOpen ?? fields.length > 0;
+      mapped.fields.ontoggle = () => {
+        if (mapped.fields.isConnected)
+          fieldsOpen = mapped.fields.open;
+      };
       let browser;
       const hint = el("small");
       if (supports || fields.length) {
         form.append(el("strong", "Reference image"));
         if (cast.size > 1)
           form.append(control("Reference character", select(source.characters.filter((c) => cast.has(c.id)).map((c) => ({ value: c.id, label: c.name })), characterId, changePerson)));
-        if (fields.length && connection && workflow) {
-          let files = function() {
-            slot.replaceChildren(portraitFiles(step, connection, fields, gallery, request, () => {
-              if (step.source === "none")
-                asset = undefined;
-              render();
-            }, assignment, targetKey, (key) => {
-              targetKey = key;
-            }));
-          };
-          const slot = el("div");
-          form.append(slot);
-          const version = ++assignmentVersion;
-          let assignment;
-          files();
-          if (characterId && connection.portraitOrigin && connection.canPreviewInputs !== false) {
-            action("assignment", { characterId, origin: connection.portraitOrigin }).then((value) => {
-              if (value && version === assignmentVersion && current() && slot.isConnected) {
-                assignment = value;
-                files();
-              }
-            }).catch(failed);
-          }
-        }
         if (supports) {
           const bar = el("div", "", "qg-reference-row");
           browser = el("button", "Image Browser", "qg-outline");
@@ -906,12 +894,17 @@ function sceneDialog(ctx, request, uid) {
         negative.value = step.negativePrompt;
         form.append(control("Negative prompt", negative));
       }
-      const mapped = workflowFields(step, connection, workflow, (changed) => {
-        if (changed)
-          render();
-      }, gallery);
-      mapped.fields.open = false;
       if (fields.length && connection && workflow) {
+        const assignment = characterId && connection.portraitOrigin && connection.canPreviewInputs !== false ? action("assignment", { characterId, origin: connection.portraitOrigin }).catch((error) => {
+          if (mapped.fields.isConnected)
+            failed(error);
+          return null;
+        }) : undefined;
+        portraitFiles(step, connection, mapped.imageRows, gallery, request, () => {
+          if (step.source === "none")
+            asset = undefined;
+          render();
+        }, assignment);
         const refresh = el("button", "Refresh ComfyUI images");
         refresh.onclick = () => run("Refreshing images…", async () => {
           connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
@@ -941,8 +934,10 @@ function sceneDialog(ctx, request, uid) {
       };
       update();
       build.onclick = () => run(preset?.mode === "custom" ? "Resolving preset…" : "Generating prompt with SCE…", async () => {
-        const field = fields.find((f) => f.key === targetKey) ?? fields[0];
-        const reference = field ? String(step.fields[field.key] ?? field.value).trim() : "";
+        const hasReference = !!asset || fields.some((field) => {
+          const file = String(step.fields[field.key] ?? field.value).trim();
+          return !!file && (isPortraitFile(file) || !field.options.length || field.options.includes(file));
+        });
         const result = await action("prompt", { input: {
           instructions: preset?.prompt,
           negativePrompt: preset?.negativePrompt,
@@ -952,7 +947,7 @@ function sceneDialog(ctx, request, uid) {
           includeVisual,
           messageOnly: !source.tracked,
           extra,
-          hasReference: !!asset || !!(reference && (isPortraitFile(reference) || !field.options.length || field.options.includes(reference))),
+          hasReference,
           referenceCharacterId: characterId,
           guideReference: guide
         } });
@@ -1347,7 +1342,7 @@ function portraitDialog(ctx, request, uid) {
           validate();
         };
       }
-      const { fields, controls } = workflowFields(step, connection, workflow, (imageChanged) => {
+      const { fields, imageRows } = workflowFields(step, connection, workflow, (imageChanged) => {
         if (imageChanged) {
           syncPrompt();
           validate();
@@ -1355,15 +1350,14 @@ function portraitDialog(ctx, request, uid) {
             render();
         }
       }, gallery);
-      if (connection && workflow && controls.some((field) => field.inputImage)) {
-        const referenceSection = form.querySelector(".qg-reference") ?? form;
-        referenceSection.append(portraitFiles(step, connection, controls, gallery, request, () => {
+      if (connection && workflow && imageRows.length) {
+        portraitFiles(step, connection, imageRows, gallery, request, () => {
           if (step.source === "none") {
             referenceId = "";
             reference = undefined;
           }
           render();
-        }, incoming.assignment));
+        }, incoming.assignment);
         const refresh = el("button", "Refresh ComfyUI images");
         refresh.type = "button";
         refresh.onclick = async () => {
@@ -1539,7 +1533,8 @@ var styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
-.qg-load-image {display:flex; align-items:flex-end; gap:6px; margin-bottom:16px; min-width:0}
+.qg-image-field {min-width:0; margin-bottom:16px}
+.qg-load-image {display:flex; align-items:flex-end; gap:6px; min-width:0}
 .qg-load-image label {min-width:0; flex:1; margin:0}
 .qg .qg-preview-button {display:grid; place-items:center; padding:8px; height:38px; width:38px}
 .qg-preview-button svg {width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round}
@@ -1576,7 +1571,12 @@ var styles = `
 .qg-portrait .qg-cancel-question {margin-top:16px}
 .qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}
-.qg-files:not(:empty) {margin:12px 0}
+.qg-files {display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:7px; font-size:13px; overflow-wrap:anywhere}
+.qg-files>div {min-width:0; flex:1 1 160px}
+.qg-files img {width:52px; height:62px; object-fit:contain; border-radius:6px; background:var(--lumiverse-bg)}
+.qg-files strong,.qg-files small:not(:empty) {display:block; margin:4px 0; font-weight:500}
+.qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
+.qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
 .qg-scene fieldset>strong {display:block;margin:14px 0 7px}
 .qg-scene .qg-excerpt,.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
 .qg-scene details.qg-scene-info[open] {display:block}
@@ -1827,16 +1827,16 @@ function setup(ctx) {
       if (step.source !== "none")
         panel.append(el("small", "The source image override replaces the workflow’s Load Image value."));
     }
-    const { fields, controls } = workflowFields(step, connection, workflow, (imageChanged) => {
+    const { fields, imageRows } = workflowFields(step, connection, workflow, (imageChanged) => {
       changed(imageChanged);
       if (imageChanged && panel.querySelector(".qg-files img"))
         render();
     }, gallery);
-    if (connection && workflow && controls.some((field) => field.inputImage)) {
-      panel.append(portraitFiles(step, connection, controls, gallery, request, () => {
+    if (connection && workflow && imageRows.length) {
+      portraitFiles(step, connection, imageRows, gallery, request, () => {
         render();
         changed(true);
-      }));
+      });
       const refreshImages = button(refreshingInputImages ? "Refreshing ComfyUI images…" : "Refresh ComfyUI images", async () => {
         if (refreshingInputImages)
           return;

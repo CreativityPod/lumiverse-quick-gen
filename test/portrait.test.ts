@@ -38,6 +38,18 @@ async function harness(canReadImages = false) {
       field_mappings: [...config.field_mappings, { nodeId: '7', fieldName: 'image', mappedAs: 'custom' }],
       field_options: { '7:image': Array.from({ length: 14 }, (_, i) => 'sample-' + i + '.png') },
     } },
+    { id: 'multi', name: 'Pose and face', config: {
+      workflow_api_json: { ...config.workflow_api_json,
+        '5': { class_type: 'LoadImage', _meta: { title: 'Pose' }, inputs: { image: 'pose.png' } },
+        '6': { class_type: 'LoadImage', _meta: { title: 'Face' }, inputs: { image: 'face.png' } },
+      },
+      field_mappings: [...config.field_mappings,
+        { nodeId: '5', fieldName: 'image', mappedAs: 'custom' },
+        { nodeId: '5', fieldName: 'image', mappedAs: 'init_image' },
+        { nodeId: '6', fieldName: 'image', mappedAs: 'custom' },
+      ],
+      field_options: { '5:image': ['pose.png', 'other.png'] },
+    } },
     { id: 'portrait', name: 'Portrait', config: {
       workflow_api_json: { ...config.workflow_api_json, '3': { class_type: 'CLIPTextEncode', inputs: { text: 'default' } } },
       field_mappings: [...config.field_mappings, { nodeId: '3', fieldName: 'text', mappedAs: 'negative_prompt' }],
@@ -429,8 +441,11 @@ test('Scene uses the selected Main Preset once, reviews a literal prompt and ins
     expect(document.querySelector('article')!.textContent).toContain('Turn 7 · Swipe 2')
     h.edit(h.workflow(), 'ref')
     await Bun.sleep(5)
+    expect(h.button('Use Ada’s portrait').closest('details')?.open).toBe(true)
+    expect(h.button('Saved Portraits').closest('.qg-image-field')).toBe(h.button('Use Ada’s portrait').closest('.qg-image-field'))
     h.button('Use Ada’s portrait').click()
     await Bun.sleep(5)
+    expect(h.button('Clear portrait').closest('details')?.open).toBe(true)
     h.button('Generate Prompt').click()
     await Bun.sleep(5)
     expect(actions.find(a => a.action === 'prompt').input).toMatchObject({ mode: 'parsed_custom', instructions: 'Use cinematic style', hasReference: true, characterIds: ['a'], limit: 3 })
@@ -468,6 +483,8 @@ test('Saved Portraits gallery handles a path missing from the dropdown without c
   try {
     await h.open('Ada', 'Blue coat')
     h.edit(h.workflow(), 'files')
+    expect(h.button('Saved Portraits').closest('.qg-image-field')!.querySelector('.qg-preview-button')).not.toBeNull()
+    expect(h.button('Saved Portraits').closest('details')!.querySelector('summary')!.textContent).toContain('Workflow fields')
     h.button('Saved Portraits').click()
     await Bun.sleep(5)
     document.querySelector<HTMLButtonElement>('.qg-gallery-grid button')!.click()
@@ -482,5 +499,49 @@ test('Saved Portraits gallery handles a path missing from the dropdown without c
     expect(JSON.stringify(h.storage.get('portrait-workflows.json'))).not.toContain(path)
     await h.open('Fenn', 'Different subject')
     expect(h.positive().value).toBe('Different subject')
+  } finally { h.cleanup() }
+})
+
+test('each Load Image field owns its portrait picker, thumbnail and clear action', async () => {
+  const h = await harness(true)
+  const groups = () => [...document.querySelectorAll<HTMLElement>('article details .qg-image-field')]
+  const saved = (index: number) => groups()[index].querySelector<HTMLButtonElement>('.qg-files button[aria-haspopup="dialog"]')!
+  const choose = async (index: number, confirm = true) => {
+    saved(index).click()
+    await Bun.sleep(5)
+    document.querySelector<HTMLButtonElement>('.qg-gallery-grid button')!.click()
+    document.querySelectorAll<HTMLButtonElement>('.qg-gallery-actions button')[confirm ? 1 : 0].click()
+    await Bun.sleep(1)
+  }
+  const path = 'LivingCast/portraits/' + 'a'.repeat(64) + ' (1).png'
+  try {
+    await h.open('Ada', 'Blue coat')
+    h.edit(h.workflow(), 'multi')
+    expect(groups()).toHaveLength(2)
+    expect(document.querySelector('article')!.textContent).not.toContain('Target field')
+    expect(saved(0).getAttribute('aria-label')).toContain('Pose (5)')
+    expect(saved(1).getAttribute('aria-label')).toContain('Face (6)')
+    expect(h.button('Image Browser').closest('details')).toBeNull()
+    h.announce()
+    await h.pick('pose-override')
+    await choose(1)
+    expect(groups()[0].querySelector('select')!.disabled).toBe(true)
+    expect(groups()[0].querySelector('img')).toBeNull()
+    expect(groups()[1].querySelector('input')!.value).toBe(path)
+    expect(groups()[1].querySelector('img')!.alt).toBe('Selected portrait')
+    await choose(0, false)
+    expect(groups()[0].querySelector('select')!.disabled).toBe(true)
+    await choose(0)
+    expect(groups()[0].querySelector('select')!.disabled).toBe(false)
+    expect(groups()[0].querySelector('select')!.value).toBe(path)
+    expect(groups()[1].querySelector('input')!.value).toBe(path)
+    h.button('Clear portrait').click()
+    expect(groups()[0].querySelector('select')!.value).toBe('pose.png')
+    expect(groups()[1].querySelector('input')!.value).toBe(path)
+    h.button('Generate image').click()
+    await Bun.sleep(5)
+    expect(h.calls[0].source_image_id).toBeUndefined()
+    expect(h.calls[0].parameters.comfyui_field_values).toMatchObject({ init_image: 'pose.png', custom: { '6:image': path } })
+    h.finish()
   } finally { h.cleanup() }
 })
