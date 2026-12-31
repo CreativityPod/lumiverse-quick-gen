@@ -937,6 +937,32 @@ function details(title, content, open = false) {
   group.append(el("summary", title), body);
   return group;
 }
+function selectedReply(source) {
+  const group = details("Selected reply", source.text);
+  const summary = group.querySelector("summary");
+  const { swipeId, swipeCount } = source;
+  if (swipeCount && swipeCount > 1 && swipeId >= 0 && swipeId < swipeCount) {
+    summary.append(el("small", `Swipe ${swipeId + 1} of ${swipeCount}`, "qg-reply-swipe"));
+  }
+  const line = source.text.trim().replace(/\s+/g, " ");
+  const preview = Array.from(line).slice(0, 120).join("");
+  summary.append(el("span", preview + (preview.length < line.length ? "…" : ""), "qg-reply-snippet"));
+  return group;
+}
+function contextHint(limit, available) {
+  if (limit === 1)
+    return "Includes only this reply.";
+  const prior = limit - 1;
+  if (!available)
+    return `Includes this reply and up to ${prior} preceding ${prior === 1 ? "message" : "messages"}.`;
+  if (available === 1)
+    return "Only this reply is available.";
+  if (available < limit)
+    return `Only ${available} messages are available, including this reply.`;
+  if (prior === 1)
+    return "Includes this reply and the preceding message.";
+  return `Includes this reply and the ${prior} preceding messages.`;
+}
 function sceneDialog(ctx, request, uid) {
   let enabled = false;
   let active;
@@ -1062,7 +1088,7 @@ function sceneDialog(ctx, request, uid) {
     let confirmed = source.tracked;
     let guide = true;
     let dirty = false;
-    const excerpt = details(source.label + " · Swipe " + (source.swipeId + 1), source.text);
+    const excerpt = selectedReply(source);
     const directions = el("textarea");
     directions.placeholder = "Framing, camera angle, lighting…";
     const instructions = details("Additional instructions", directions);
@@ -1158,12 +1184,15 @@ function sceneDialog(ctx, request, uid) {
       if (source.warning)
         form.append(el("p", source.warning));
       if (source.tracked) {
-        const context = control("Context messages · ending at this reply", select([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: String(n) })), String(limit), (v) => {
+        const hint = el("small", contextHint(limit, source.availableContext), "qg-context-hint");
+        hint.setAttribute("role", "status");
+        const context = control("Context messages", select([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: String(n) })), String(limit), (v) => {
           limit = Number(v);
+          hint.textContent = contextHint(limit, source.availableContext);
           remember(true);
         }));
         context.className = "qg-scene-context";
-        form.append(context);
+        form.append(context, hint);
         form.append(checkbox("Include tracked scene details", includeVisual, (v) => {
           includeVisual = v;
         }));
@@ -1994,7 +2023,8 @@ var styles = `
 .qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
 .qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
 .qg-scene label.qg-scene-context,.qg-slot-heading,.qg-slot-heading label {display:flex;align-items:center;gap:12px;margin:0}
-.qg-scene label.qg-scene-context {justify-content:space-between;padding:8px 0}
+.qg-scene label.qg-scene-context {justify-content:space-between;padding:8px 0 3px}
+.qg-scene .qg-context-hint {display:block;line-height:1.5;margin-bottom:10px}
 .qg-scene .qg-scene-context>span,.qg-scene .qg-slot-heading label>span {margin:0}
 .qg-scene-context .qg-select {flex:0 0 5.2em}
 .qg-scene .qg-scene-context select {min-height:32px;padding:6px 28px 6px 10px}
@@ -2023,6 +2053,9 @@ var styles = `
 .qg-scene details.qg-scene-info[open] {display:block}
 .qg-scene details.qg-scene-info {padding:0; margin:0}
 .qg-scene .qg-scene-info>summary {margin:0; padding:11px 0; color:var(--lumiverse-text); font-size:13px; font-weight:500}
+.qg-scene .qg-reply-swipe {float:right;line-height:1.5;margin-left:8px;font-variant-numeric:tabular-nums}
+.qg-scene .qg-reply-snippet {display:block;clear:both;margin-top:5px;color:var(--qg-muted);font-size:12px;font-weight:400;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qg-scene details[open]>summary>.qg-reply-snippet {display:none}
 .qg-scene .qg-scene-info>summary::marker {color:var(--lumiverse-primary,#a78bfa)}
 .qg-scene .qg-scene-info>summary:hover {color:var(--lumiverse-primary,#a78bfa)}
 .qg-scene .qg-scene-info>textarea {display:block; margin:0 0 12px}

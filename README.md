@@ -22,7 +22,9 @@ QuickGen remembers your **ComfyUI connection**, **Workflow**, **Main Preset** (i
 
 If a saved choice is unavailable, Scene tries your active ImgGen defaults and then the first compatible option. Review any replacements before generating. Scene keeps drafts, extra instructions and reference selections only while the dialog is open.
 
-Click the turn and swipe heading, **Additional instructions**, **Positive prompt** or **Negative prompt** to expand or collapse that section. Only Positive prompt starts open. It opens again when you generate or apply a prompt. Chat-aware presets show the additional instructions field. Workflows with a negative prompt mapping show the negative prompt editor.
+**Selected reply** shows a one-line preview. Expand it to read the full reply. When SCE reports more than one swipe, the heading shows the active variation and total. The hint under **Context messages** updates with your selection and the history available at that reply.
+
+Click **Additional instructions**, **Positive prompt** or **Negative prompt** to expand or collapse that section. Only Positive prompt starts open. It opens again when you generate or apply a prompt. Chat-aware presets show the additional instructions field. Workflows with a negative prompt mapping show the negative prompt editor.
 
 Under **Reference images**, each workflow input appears once. The initial image accepts **Image Browser**. Each custom **Load Image** input has its own ComfyUI file control and supports **Saved Portraits** when configured. Mapping both roles to the same input puts both choices together. Clearing the browser image restores the file control.
 

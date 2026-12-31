@@ -442,9 +442,19 @@ test('Scene uses the selected Main Preset once, reviews a literal prompt and ins
     h.emit(prefix + 'response', { ...envelope, actionId: m.actionId, data })
   }]))
   try {
-    h.emit(prefix + 'request', { ...envelope, source: { label: 'Turn 7', swipeId: 1, text: 'Ada waved.', tracked: true, visual: 'Blue coat', characters: [{ id: 'a', name: 'Ada' }] } })
+    const text = 'Ada waved.\n\n  ' + 'The lights dimmed. '.repeat(10)
+    h.emit(prefix + 'request', { ...envelope, source: { label: 'Turn 7', swipeId: 1, swipeCount: 4, text, tracked: true, visual: 'Blue coat', characters: [{ id: 'a', name: 'Ada' }] } })
     await Bun.sleep(5)
-    expect(document.querySelector('article')!.textContent).toContain('Turn 7 · Swipe 2')
+    const summary = document.querySelector('article .qg-reply-snippet')!.closest('summary')!
+    expect(summary.firstChild!.textContent).toBe('Selected reply')
+    expect(summary.querySelector('.qg-reply-swipe')!.textContent).toBe('Swipe 2 of 4')
+    expect(summary.querySelector('.qg-reply-snippet')!.textContent).toMatch(/^Ada waved\. The lights dimmed\..*…$/)
+    expect(summary.closest('details')!.open).toBe(false)
+    expect(document.querySelector('article')!.textContent).not.toContain('Turn 7')
+    expect(document.querySelector('.qg-context-hint')!.textContent).toBe('Includes this reply and up to 2 preceding messages.')
+    summary.click()
+    expect(summary.closest('details')!.open).toBe(true)
+    expect(summary.nextElementSibling!.textContent).toBe(text)
     h.edit(h.workflow(), 'ref')
     await Bun.sleep(5)
     const group = h.button('Saved Portraits').closest('.qg-image-field')!
@@ -561,17 +571,18 @@ test('Scene keeps collapsible sections and edits in the dialog, sharing selectio
     h.switchChat(chatId, cardId)
     h.emit('quick_gen:scene:request', {
       version: 1, requester: 'story_continuity_engine', chatId, requestId: 'scene-' + chatId,
-      source: { label: 'Turn 4', swipeId: 0, text: 'A quiet evening.', tracked, visual: 'Night', characters: [] },
+      source: { label: 'Turn 4', swipeId: 0, swipeCount: 1, availableContext: 4, text: 'A quiet evening.', tracked, visual: 'Night', characters: [] },
     })
     await Bun.sleep(5)
   }
   const select = (n: number) => document.querySelectorAll<HTMLSelectElement>('article select')[n]
   const choices = () => [select(0).value, select(1).value, select(2).value]
   const section = (title: string) => [...document.querySelectorAll<HTMLDetailsElement>('article details')]
-    .find(group => group.querySelector('summary')?.textContent === title)
+    .find(group => group.querySelector('summary')?.firstChild?.textContent === title)
   const toggle = (title: string) => section(title)!.querySelector('summary')!.click()
   const input = (title: string) => section(title)!.querySelector('textarea')!
-  const turn = 'Turn 4 · Swipe 1'
+  const turn = 'Selected reply'
+  const hint = () => document.querySelector('.qg-context-hint')!.textContent
   const extra = 'Additional instructions'
   const positive = 'Positive prompt'
   const negative = 'Negative prompt'
@@ -579,7 +590,16 @@ test('Scene keeps collapsible sections and edits in the dialog, sharing selectio
     await open('one', 'ada')
     expect(select(3).closest('label')?.className).toBe('qg-scene-context')
     expect(select(3).value).toBe('3')
+    expect(document.querySelector('.qg-reply-swipe')).toBeNull()
+    expect(document.querySelector('.qg-reply-snippet')!.textContent).toBe('A quiet evening.')
+    expect(select(3).closest('label')!.firstElementChild!.textContent).toBe('Context messages')
+    expect(hint()).toBe('Includes this reply and the 2 preceding messages.')
+    h.edit(select(3), '1')
+    expect(hint()).toBe('Includes only this reply.')
+    h.edit(select(3), '2')
+    expect(hint()).toBe('Includes this reply and the preceding message.')
     h.edit(select(3), '10')
+    expect(hint()).toBe('Only 4 messages are available, including this reply.')
     expect(choices()).toEqual(['conn', 'default', 'main'])
     expect(section(negative)).toBeUndefined()
     expect(section(turn)!.open).toBe(false)
@@ -614,9 +634,11 @@ test('Scene keeps collapsible sections and edits in the dialog, sharing selectio
     expect(input(extra).value).toBe('')
     expect(input(negative).value).toBe('blur')
     expect(select(3).value).toBe('10')
+    expect(hint()).toBe('Only 4 messages are available, including this reply.')
     expect(h.storage.get('scene-card-ada.json')).toEqual({ connectionId: 'studio', workflowId: 'portrait', presetId: 'sketch', contextMessages: 10 })
     await open('untracked', 'ada', false)
     expect(document.querySelector('.qg-scene-context')).toBeNull()
+    expect(document.querySelector('.qg-context-hint')).toBeNull()
     h.edit(select(2), 'main')
     h.edit(select(2), 'sketch')
     await open('three', 'bob')

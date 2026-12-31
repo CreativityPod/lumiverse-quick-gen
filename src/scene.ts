@@ -11,7 +11,8 @@ import { portraitFiles, type Assignment, type Request } from './portrait-files'
 
 const channel = 'quick_gen:scene:'
 interface Source {
-  label: string; swipeId: number; text: string; visual: string; warning: string; tracked: boolean
+  swipeId: number; swipeCount?: number; availableContext?: number
+  text: string; visual: string; warning: string; tracked: boolean
   characters: { id: string; name: string }[]
 }
 interface Event {
@@ -26,6 +27,30 @@ function details(title: string, content: string | HTMLTextAreaElement, open = fa
   if (typeof content !== 'string') content.setAttribute('aria-label', title)
   group.append(el('summary', title), body)
   return group
+}
+
+function selectedReply(source: Source) {
+  const group = details('Selected reply', source.text)
+  const summary = group.querySelector('summary')!
+  const { swipeId, swipeCount } = source
+  if (swipeCount && swipeCount > 1 && swipeId >= 0 && swipeId < swipeCount) {
+    summary.append(el('small', `Swipe ${swipeId + 1} of ${swipeCount}`, 'qg-reply-swipe'))
+  }
+  const line = source.text.trim().replace(/\s+/g, ' ')
+  const preview = Array.from(line).slice(0, 120).join('')
+  summary.append(el('span', preview + (preview.length < line.length ? '…' : ''), 'qg-reply-snippet'))
+  return group
+}
+
+function contextHint(limit: number, available?: number) {
+  if (limit === 1) return 'Includes only this reply.'
+  const prior = limit - 1
+  // Older SCE builds do not report how many messages precede this reply.
+  if (!available) return `Includes this reply and up to ${prior} preceding ${prior === 1 ? 'message' : 'messages'}.`
+  if (available === 1) return 'Only this reply is available.'
+  if (available < limit) return `Only ${available} messages are available, including this reply.`
+  if (prior === 1) return 'Includes this reply and the preceding message.'
+  return `Includes this reply and the ${prior} preceding messages.`
 }
 
 export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: () => string) {
@@ -144,7 +169,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     let guide = true
     let dirty = false
     // Retain the disclosure elements across workflow, preset and reference changes.
-    const excerpt = details(source.label + ' · Swipe ' + (source.swipeId + 1), source.text)
+    const excerpt = selectedReply(source)
     const directions = el('textarea')
     directions.placeholder = 'Framing, camera angle, lighting…'
     const instructions = details('Additional instructions', directions)
@@ -218,12 +243,18 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       form.append(excerpt)
       if (source.warning) form.append(el('p', source.warning))
       if (source.tracked) {
-        const context = control('Context messages · ending at this reply', select(
+        const hint = el('small', contextHint(limit, source.availableContext), 'qg-context-hint')
+        hint.setAttribute('role', 'status')
+        const context = control('Context messages', select(
           [1,2,3,4,5,6,7,8,9,10].map(n => ({ value: String(n), label: String(n) })), String(limit),
-          v => { limit = Number(v); void remember(true) },
+          v => {
+            limit = Number(v)
+            hint.textContent = contextHint(limit, source.availableContext)
+            void remember(true)
+          },
         ))
         context.className = 'qg-scene-context'
-        form.append(context)
+        form.append(context, hint)
         form.append(checkbox('Include tracked scene details', includeVisual, v => { includeVisual = v }))
         const subjects = el('div', '', 'qg-reference-buttons')
         for (const c of source.characters) subjects.append(checkbox(c.name, cast.has(c.id), selected => {
