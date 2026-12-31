@@ -34,7 +34,7 @@ For workflows with multiple references, choose a character for each input or lea
 - **Apply Prompt** fills a Custom preset without an LLM call. **Manual prompt** lets you enter the prompt yourself. Scene supports the SCE visual macro at the selected checkpoint. A red warning appears under the prompt editors if the draft contains live macros. You can edit the prompt or generate the image with the warning present. Lumiverse may expand live macros during image generation.
 - **Generate Image** submits the reviewed text with native rewriting disabled. **Regenerate** retains your edits. Save the preview or use **Insert into chat** to append a new message. The original reply stays unchanged.
 
-While Scene generates a prompt or image, select **×**, **Cancel** or press **Escape** to review your choice. Generation continues until you confirm **Cancel generation**. Choose **Continue generating** to return to progress. If the result arrives first, Scene shows the prompt or image for review. Clicking outside the dialog has no effect during generation.
+While Scene generates a prompt or image, select **×**, **Cancel** or press **Escape** to review your choice. Generation continues until you confirm **Cancel generation**. Choose **Continue generating** to return to progress. If the result arrives first, Scene shows the prompt or image for review. Outside clicks leave Scene open during review and generation. Use **×**, **Cancel**, or **Close** to dismiss the review.
 
 ### Saved Portraits
 
@@ -87,7 +87,7 @@ You can also select a ComfyUI filename directly in **Workflow fields**. A popula
 
 **Generate image** runs one native image job and returns the Lumiverse image to SCE for cropping. The dialog remembers the last portrait workflow and saves composition, negative prompt, fields and run options per workflow when you generate. Each new character starts with their own description. Portraits leave your drawer settings, previous result and chat messages alone. The drawer and dialog can run one job at a time per account.
 
-During portrait generation, outside clicks are ignored. Select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
+Outside clicks leave Portrait open during review and generation. To dismiss the review, select **×** or **Cancel**. During generation, select **×** or **Cancel generation** to review your choice. **Continue generating** keeps the job running. Confirming **Cancel generation** asks Lumiverse to stop it. Switching chats cancels automatically. If the image finishes while you are deciding, it opens in the crop editor.
 
 ## Version history
 

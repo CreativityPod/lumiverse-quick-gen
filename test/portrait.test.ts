@@ -162,6 +162,7 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     finish, fail, storage, selection, drawer } = await harness()
   try {
     await open('Ada', 'Brown eyes')
+    document.querySelector('article')!.click()
     expect(positive().value).toBe('Brown eyes')
     edit(positive(), '')
     expect(button('Generate image').disabled).toBe(true)
@@ -259,6 +260,10 @@ test('portrait review uses the selected workflow, isolates drawer state and canc
     expect(button('Generate image').disabled).toBe(false)
     expect(document.querySelector('article')?.textContent).toContain('Generation failed')
     document.querySelector('article')!.click()
+    expect(positive().value).toBe('Red hair')
+    expect(results.at(-1)).toMatchObject({ requestId: 'Lee', status: 'opened' })
+    button('×').click()
+    expect(document.querySelector('article')).toBeNull()
     expect(results.at(-1)).toMatchObject({ requestId: 'Lee', status: 'cancelled' })
   } finally { cleanup() }
 })
@@ -445,6 +450,7 @@ test('Scene uses the selected Main Preset once, reviews a literal prompt and ins
     const text = 'Ada waved.\n\n  ' + 'The lights dimmed. '.repeat(10)
     h.emit(prefix + 'request', { ...envelope, source: { label: 'Turn 7', swipeId: 1, swipeCount: 4, text, tracked: true, visual: 'Blue coat', characters: [{ id: 'a', name: 'Ada' }] } })
     await Bun.sleep(5)
+    document.querySelector('article')!.click()
     const summary = document.querySelector('article .qg-reply-snippet')!.closest('summary')!
     expect(summary.firstChild!.textContent).toBe('Selected reply')
     expect(summary.querySelector('.qg-reply-swipe')!.textContent).toBe('Swipe 2 of 4')
@@ -480,6 +486,7 @@ test('Scene uses the selected Main Preset once, reviews a literal prompt and ins
     h.finish()
     await Bun.sleep(5)
     expect(h.inserted).toHaveLength(0)
+    document.querySelector('article')!.click()
     expect(document.querySelector('article .qg-scene-preview img')!.getAttribute('src')).toBe('/api/v1/images/output')
     h.button('Insert into chat').click()
     await Bun.sleep(5)
@@ -1087,7 +1094,8 @@ test('Scene returns to the draft and preview when a job finishes or fails during
     expect(document.querySelector('.qg-scene-preview img')).toBe(image)
     expect(h.editor.value).toBe('Reviewed')
     expect(h.button('Regenerate').disabled).toBe(false)
-    h.button('Close').click()
+    h.button('×').click()
+    expect(document.querySelector('article')).toBeNull()
     expect(h.statuses).toEqual(['opened', 'closed'])
   } finally { h.cleanup() }
 })

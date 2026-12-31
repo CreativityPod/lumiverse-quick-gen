@@ -11,14 +11,21 @@ interface Review {
 
 export function generationDialog(ctx: SpindleFrontendContext, { title, maxHeight, root, status, onDismiss }: Review) {
   let modal: ReturnType<typeof ctx.ui.showModal> | undefined
-  const review = Array.from(root.childNodes)
   let running = false
+  const reviewClose = el('button', '×', 'qg-portrait-close')
+  reviewClose.type = 'button'
+  reviewClose.setAttribute('aria-label', 'Close review')
+  reviewClose.onclick = () => { if (!running) modal?.dismiss() }
+  const closeRow = el('div', '', 'qg-review-close-row')
+  closeRow.append(reviewClose)
+  root.prepend(closeRow)
+  const review = Array.from(root.childNodes)
 
-  // Lumiverse fixes backdrop and native close behavior at creation time.
+  // Persistent modals ignore backdrop clicks and use QuickGen's own close button.
   // Keep the same review controls and ignore dismissal of a replaced host.
-  function mount(persistent: boolean) {
+  function mount(width: number) {
     const previous = modal
-    const next = ctx.ui.showModal({ title, width: persistent ? 460 : 680, maxHeight, persistent })
+    const next = ctx.ui.showModal({ title, width, maxHeight, persistent: true })
     modal = next
     next.onDismiss(() => {
       if (modal !== next) return
@@ -31,7 +38,7 @@ export function generationDialog(ctx: SpindleFrontendContext, { title, maxHeight
   }
 
   function start(kind: 'portrait' | 'scene' | 'prompt') {
-    mount(true)
+    mount(460)
     running = true
     const close = el('button', '×', 'qg-portrait-close')
     close.setAttribute('aria-label', 'Close ' + kind + ' generation')
@@ -83,9 +90,9 @@ export function generationDialog(ctx: SpindleFrontendContext, { title, maxHeight
     running = false
     root.onkeydown = null
     root.replaceChildren(...review)
-    // The review's own Cancel button still works if the host is at its modal limit.
-    try { mount(false) } catch { /* Keep the review in the existing modal. */ }
+    // The review controls still work if the host cannot restore the wider modal.
+    try { mount(680) } catch { /* Keep the review in the existing modal. */ }
   }
 
-  return { open: () => mount(false), start, finish, close: () => modal?.dismiss() }
+  return { open: () => mount(680), start, finish, close: () => modal?.dismiss() }
 }

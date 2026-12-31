@@ -64,6 +64,8 @@ export const styles = `
 .qg-portrait .qg-status {overflow-wrap:anywhere}
 .qg-portrait .qg-portrait-close {float:right; font-size:22px; line-height:1; margin:4px 4px 0 8px; border:0; min-width:36px}
 .qg-portrait .qg-portrait-close + .qg-status {margin-top:0; padding-right:52px}
+.qg-portrait .qg-review-close-row {position:sticky; top:0; z-index:2; display:flex; justify-content:flex-end; background:var(--lumiverse-bg)}
+.qg-portrait .qg-review-close-row .qg-portrait-close {margin:0}
 .qg-portrait .qg-cancel-question {margin-top:16px}
 .qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}

@@ -883,11 +883,21 @@ function imagePicker(ctx, uid, lookup, changed) {
 // src/generation-dialog.ts
 function generationDialog(ctx, { title, maxHeight, root, status, onDismiss }) {
   let modal;
-  const review = Array.from(root.childNodes);
   let running = false;
-  function mount(persistent) {
+  const reviewClose = el("button", "×", "qg-portrait-close");
+  reviewClose.type = "button";
+  reviewClose.setAttribute("aria-label", "Close review");
+  reviewClose.onclick = () => {
+    if (!running)
+      modal?.dismiss();
+  };
+  const closeRow = el("div", "", "qg-review-close-row");
+  closeRow.append(reviewClose);
+  root.prepend(closeRow);
+  const review = Array.from(root.childNodes);
+  function mount(width) {
     const previous = modal;
-    const next = ctx.ui.showModal({ title, width: persistent ? 460 : 680, maxHeight, persistent });
+    const next = ctx.ui.showModal({ title, width, maxHeight, persistent: true });
     modal = next;
     next.onDismiss(() => {
       if (modal !== next)
@@ -900,7 +910,7 @@ function generationDialog(ctx, { title, maxHeight, root, status, onDismiss }) {
     previous?.dismiss();
   }
   function start(kind) {
-    mount(true);
+    mount(460);
     running = true;
     const close = el("button", "×", "qg-portrait-close");
     close.setAttribute("aria-label", "Close " + kind + " generation");
@@ -955,10 +965,10 @@ function generationDialog(ctx, { title, maxHeight, root, status, onDismiss }) {
     root.onkeydown = null;
     root.replaceChildren(...review);
     try {
-      mount(false);
+      mount(680);
     } catch {}
   }
-  return { open: () => mount(false), start, finish, close: () => modal?.dismiss() };
+  return { open: () => mount(680), start, finish, close: () => modal?.dismiss() };
 }
 
 // src/progress.ts
@@ -2070,6 +2080,8 @@ var styles = `
 .qg-portrait .qg-status {overflow-wrap:anywhere}
 .qg-portrait .qg-portrait-close {float:right; font-size:22px; line-height:1; margin:4px 4px 0 8px; border:0; min-width:36px}
 .qg-portrait .qg-portrait-close + .qg-status {margin-top:0; padding-right:52px}
+.qg-portrait .qg-review-close-row {position:sticky; top:0; z-index:2; display:flex; justify-content:flex-end; background:var(--lumiverse-bg)}
+.qg-portrait .qg-review-close-row .qg-portrait-close {margin:0}
 .qg-portrait .qg-cancel-question {margin-top:16px}
 .qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}
