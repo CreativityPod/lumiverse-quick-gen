@@ -193,14 +193,16 @@ function migrateSettings(legacy) {
   const kind = recipe?.video.workflowId ? "video" : recipe?.image.workflowId ? "image" : "video";
   return normalizeSettings({ kind, step: recipe?.[kind] ?? emptyStep(kind) });
 }
+function hasLiveMacro(text) {
+  return /\{\{|<(?:user|char|bot)>/i.test(text);
+}
 function portraitInput(raw, catalog, chatId, jobId, scene = false) {
   const { step } = normalizeSettings({ kind: "image", step: raw });
   const composition = raw?.composition;
   if (typeof composition !== "string" || !step.prompt.trim())
     throw new Error(scene ? "Enter a positive scene prompt." : "Enter a positive prompt for this portrait.");
-  if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join(`
-`))) {
-    throw new Error(scene ? "Replace live macros with plain text before generating the scene." : "Replace macros with plain text before generating a portrait.");
+  if (!scene && [step.prompt, composition, step.negativePrompt].some(hasLiveMacro)) {
+    throw new Error("Replace macros with plain text before generating a portrait.");
   }
   const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step;
   const connection = catalog.connections.find((c) => c.id === connectionId);

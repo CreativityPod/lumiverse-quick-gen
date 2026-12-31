@@ -995,6 +995,41 @@ async function sceneGeneration() {
   return { ...h, editor, statuses, prompts, respond }
 }
 
+test('Scene updates the warning and lets the user generate with live macros in both prompts', async () => {
+  const h = await sceneGeneration()
+  try {
+    const warning = document.querySelector<HTMLElement>('.qg-scene-macro-warning')!
+    expect(warning.hidden).toBe(true)
+    h.edit(h.workflow(), 'portrait')
+    h.button('Generate Prompt').click()
+    h.respond(h.prompts[0]!, { prompt: '{{user}} watches Ada.', negativePrompt: '<bot>, blur' })
+    await Bun.sleep(5)
+
+    const negative = document.querySelector<HTMLTextAreaElement>('article textarea[aria-label="Negative prompt"]')!
+    expect(h.editor.value).toBe('{{user}} watches Ada.')
+    expect(negative.value).toBe('<bot>, blur')
+    expect(warning.hidden).toBe(false)
+    expect(warning.textContent).toContain('Positive prompt and Negative prompt')
+    expect(h.button('Generate Image').disabled).toBe(false)
+
+    h.edit(h.editor, 'A traveler watches Ada.')
+    expect(warning.textContent).toContain('Negative prompt')
+    expect(warning.textContent).not.toContain('Positive prompt')
+    h.edit(negative, 'blur')
+    expect(warning.hidden).toBe(true)
+
+    h.edit(h.editor, '{{user}} watches Ada.')
+    h.edit(negative, '<bot>, blur')
+    h.button('Generate Image').click()
+    await Bun.sleep(5)
+    expect(h.calls[0]).toMatchObject({ prompt: '{{user}} watches Ada.', negativePrompt: '<bot>, blur' })
+    h.finish()
+    await Bun.sleep(5)
+    expect(document.querySelector('article .qg-scene-preview img')).not.toBeNull()
+    expect(warning.hidden).toBe(false)
+  } finally { h.cleanup() }
+})
+
 test('Scene keeps one image job running through close and Continue, then cancels only on confirmation', async () => {
   const h = await sceneGeneration()
   try {

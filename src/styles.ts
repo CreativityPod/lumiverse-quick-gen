@@ -110,6 +110,7 @@ export const styles = `
 .qg-scene .qg-scene-info>summary::marker {color:var(--lumiverse-primary,#a78bfa)}
 .qg-scene .qg-scene-info>summary:hover {color:var(--lumiverse-primary,#a78bfa)}
 .qg-scene .qg-scene-info>textarea {display:block; margin:0 0 12px}
+.qg-scene p.qg-scene-macro-warning {color:var(--lumiverse-danger,#f6a6a6); margin:0 0 12px}
 .qg-scene .qg-scene-info+label:not(.qg-check) {margin-top:5px}
 .qg-scene .qg-check {display:flex;align-items:center;gap:6px;margin:10px 0}
 .qg-scene .qg-reference-buttons {margin:6px 0 12px}

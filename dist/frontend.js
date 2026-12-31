@@ -87,6 +87,9 @@ function withoutPortraits(step) {
 var portraitComposition = "Solo upper-body portrait, facing the camera, relaxed neutral expression, centered at eye level. Full head and shoulders in frame with room around the face, soft even lighting, plain background.";
 var portraitReferencePrompt = "Create a portrait of the same person shown in the reference image. Preserve their identity, facial structure, facial features, eye color, skin tone, hairstyle, hair color, and distinctive characteristics. Maintain a faithful resemblance to the reference image.";
 var portraitNegative = "multiple people, cropped head, obstructed face, text, watermark";
+function hasLiveMacro(text) {
+  return /\{\{|<(?:user|char|bot)>/i.test(text);
+}
 
 // src/controls.ts
 var el = (tag, text = "", className = "") => {
@@ -1193,9 +1196,13 @@ function sceneDialog(ctx, request, uid) {
     negative.oninput = () => {
       step.negativePrompt = negative.value;
       dirty = true;
+      update();
     };
     const positiveGroup = details("Positive prompt", positive, true);
     const negativeGroup = details("Negative prompt", negative);
+    const macroWarning = el("p", "", "qg-scene-macro-warning");
+    macroWarning.setAttribute("role", "status");
+    macroWarning.hidden = true;
     const build = el("button", "Generate Prompt", "qg-outline");
     const controls = el("div", "", "qg-reference-buttons");
     controls.append(build);
@@ -1452,10 +1459,12 @@ function sceneDialog(ctx, request, uid) {
         form.append(el("p", "This preset has no instructions. Choose another or enter a manual prompt."));
       positive.value = step.prompt;
       form.append(controls, positiveGroup);
-      if (workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt")) {
+      const hasNegativePrompt = workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt");
+      if (hasNegativePrompt) {
         negative.value = step.negativePrompt;
         form.append(negativeGroup);
       }
+      form.append(macroWarning);
       const options = el("details");
       options.append(el("summary", "Run options"));
       runOptions(options, step, "image", workflow, () => {});
@@ -1468,6 +1477,14 @@ function sceneDialog(ctx, request, uid) {
         form.disabled = busy || picker.busy;
         generate.disabled = portraits.pending || !!problem || !confirmed || !step.prompt.trim() || form.disabled;
         build.disabled = portraits.pending || !confirmed || !preset?.prompt?.trim() || form.disabled;
+        const fieldsWithMacros = [
+          hasLiveMacro(step.prompt) && "Positive prompt",
+          hasNegativePrompt && hasLiveMacro(step.negativePrompt) && "Negative prompt"
+        ].filter(Boolean);
+        const warning = fieldsWithMacros.length ? "Live macros in " + fieldsWithMacros.join(" and ") + " may expand during image generation." : "";
+        if (macroWarning.textContent !== warning)
+          macroWarning.textContent = warning;
+        macroWarning.hidden = !warning;
         if (browser) {
           picker.update(browser, hint);
           if (!data.canReadImages) {
@@ -2099,6 +2116,7 @@ var styles = `
 .qg-scene .qg-scene-info>summary::marker {color:var(--lumiverse-primary,#a78bfa)}
 .qg-scene .qg-scene-info>summary:hover {color:var(--lumiverse-primary,#a78bfa)}
 .qg-scene .qg-scene-info>textarea {display:block; margin:0 0 12px}
+.qg-scene p.qg-scene-macro-warning {color:var(--lumiverse-danger,#f6a6a6); margin:0 0 12px}
 .qg-scene .qg-scene-info+label:not(.qg-check) {margin-top:5px}
 .qg-scene .qg-check {display:flex;align-items:center;gap:6px;margin:10px 0}
 .qg-scene .qg-reference-buttons {margin:6px 0 12px}

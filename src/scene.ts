@@ -1,6 +1,6 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
-import { emptyStep, sceneDefaults, sceneWorkflow, workflows, type Asset, type SceneCatalog } from './model'
+import { emptyStep, hasLiveMacro, sceneDefaults, sceneWorkflow, workflows, type Asset, type SceneCatalog } from './model'
 import { livingCastControl } from './living-cast-control'
 import { scenePortraits } from './scene-portraits'
 import { sceneGuidance, sceneReferences } from './scene-references'
@@ -181,9 +181,12 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     positive.placeholder = 'Generate a draft or enter your own image prompt.'
     positive.oninput = () => { step.prompt = positive.value; dirty = true; update() }
     const negative = el('textarea')
-    negative.oninput = () => { step.negativePrompt = negative.value; dirty = true }
+    negative.oninput = () => { step.negativePrompt = negative.value; dirty = true; update() }
     const positiveGroup = details('Positive prompt', positive, true)
     const negativeGroup = details('Negative prompt', negative)
+    const macroWarning = el('p', '', 'qg-scene-macro-warning')
+    macroWarning.setAttribute('role', 'status')
+    macroWarning.hidden = true
     const build = el('button', 'Generate Prompt', 'qg-outline')
     const controls = el('div', '', 'qg-reference-buttons')
     controls.append(build)
@@ -391,10 +394,12 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       if (preset && !preset.prompt?.trim()) form.append(el('p', 'This preset has no instructions. Choose another or enter a manual prompt.'))
       positive.value = step.prompt
       form.append(controls, positiveGroup)
-      if (workflow?.config.field_mappings.some(m => m.mappedAs === 'negative_prompt')) {
+      const hasNegativePrompt = workflow?.config.field_mappings.some(m => m.mappedAs === 'negative_prompt')
+      if (hasNegativePrompt) {
         negative.value = step.negativePrompt
         form.append(negativeGroup)
       }
+      form.append(macroWarning)
       const options = el('details')
       options.append(el('summary', 'Run options'))
       runOptions(options, step, 'image', workflow, () => {})
@@ -406,6 +411,15 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         form.disabled = busy || picker.busy
         generate.disabled = portraits.pending || !!problem || !confirmed || !step.prompt.trim() || form.disabled
         build.disabled = portraits.pending || !confirmed || !preset?.prompt?.trim() || form.disabled
+        const fieldsWithMacros = [
+          hasLiveMacro(step.prompt) && 'Positive prompt',
+          hasNegativePrompt && hasLiveMacro(step.negativePrompt) && 'Negative prompt',
+        ].filter(Boolean)
+        const warning = fieldsWithMacros.length
+          ? 'Live macros in ' + fieldsWithMacros.join(' and ') + ' may expand during image generation.'
+          : ''
+        if (macroWarning.textContent !== warning) macroWarning.textContent = warning
+        macroWarning.hidden = !warning
         if (browser) {
           picker.update(browser, hint)
           if (!data.canReadImages) { browser.disabled = true; hint.textContent = 'Grant QuickGen Images permission.' }

@@ -223,14 +223,17 @@ export const portraitComposition = 'Solo upper-body portrait, facing the camera,
 export const portraitReferencePrompt = 'Create a portrait of the same person shown in the reference image. Preserve their identity, facial structure, facial features, eye color, skin tone, hairstyle, hair color, and distinctive characteristics. Maintain a faithful resemblance to the reference image.'
 export const portraitNegative = 'multiple people, cropped head, obstructed face, text, watermark'
 
+export function hasLiveMacro(text: string) {
+  return /\{\{|<(?:user|char|bot)>/i.test(text)
+}
+
 export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jobId: string, scene = false) {
   const { step } = normalizeSettings({ kind: 'image', step: raw })
   const composition = (raw as Partial<PortraitSettings>)?.composition
   if (typeof composition !== 'string' || !step.prompt.trim()) throw new Error(scene ? 'Enter a positive scene prompt.' : 'Enter a positive prompt for this portrait.')
-  // Native generation still expands macros in custom prompts. Keep the
-  // reviewed description literal, including when it came from tracked text.
-  if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join('\n'))) {
-    throw new Error(scene ? 'Replace live macros with plain text before generating the scene.' : 'Replace macros with plain text before generating a portrait.')
+  // Native generation can expand macros. Scene warns during review and lets the user proceed.
+  if (!scene && [step.prompt, composition, step.negativePrompt].some(hasLiveMacro)) {
+    throw new Error('Replace macros with plain text before generating a portrait.')
   }
   const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step
   const connection = catalog.connections.find(c => c.id === connectionId)
