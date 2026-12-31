@@ -1,5 +1,5 @@
 import type { Host } from './host-types'
-import { isPortraitFile, portraitFolder, withoutPortraits, type Step, drawerAssetId, portraitInput, type PortraitSettings, buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
+import { isPortraitFile, portraitFolder, withoutPortraits, type Step, type SceneSelection, drawerAssetId, portraitInput, type PortraitSettings, buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
 declare const spindle: Host
 
 const portraitJobs = new Map<string, { id: string; cancelled: boolean }>()
@@ -220,6 +220,22 @@ async function insertResult(userId: string, job: Job, kind: MediaKind, target: E
     if (insertions.get(key) === pending) insertions.delete(key)
   }
 }
+function sceneCardPath(cardId: unknown) {
+  if (typeof cardId !== 'string' || !cardId.trim() || encodeURIComponent(cardId).length > 200) {
+    throw new Error('No valid active character card.')
+  }
+  return 'scene-card-' + encodeURIComponent(cardId) + '.json'
+}
+
+// Whitelist the three selectors on both sides of storage. Scene text, references,
+// workflow fields and the selected cast belong only to the current dialog.
+function sceneSelection(input: unknown): SceneSelection | null {
+  const { connectionId, workflowId, presetId } = (input ?? {}) as Partial<SceneSelection>
+  if (typeof connectionId !== 'string' || !connectionId || typeof workflowId !== 'string' || !workflowId ||
+    typeof presetId !== 'string') return null
+  return { connectionId, workflowId, presetId }
+}
+
 async function portraitPreferences(userId: string) {
   return spindle.userStorage.getJson<PortraitSettings[]>(portraitPath, { userId, fallback: [] })
 }
@@ -331,15 +347,33 @@ async function start(userId: string, raw: unknown, chatId: unknown): Promise<Job
 }
 
 spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
-  const message = payload as { type?: string; requestId?: string; selection?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown; fieldKey?: unknown; filename?: unknown; pruneMissingWorkflows?: unknown } | null
+  const message = payload as { type?: string; requestId?: string; selection?: unknown; cardId?: unknown; chatId?: string; jobId?: string; kind?: MediaKind; outputTarget?: unknown; imageId?: unknown; connectionId?: unknown; workflowId?: unknown; fieldKey?: unknown; filename?: unknown; pruneMissingWorkflows?: unknown } | null
   if (!userId || !message?.type?.startsWith('qg_') || !message.requestId) return
   try {
     let result: unknown
     switch (message.type) {
-      case 'qg_scene_catalog':
+      case 'qg_scene_catalog': {
+        if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
+        const path = message.cardId ? sceneCardPath(message.cardId) : null
+        const [options, selection] = await Promise.all([
+          catalog(userId),
+          path ? withSettings(userId, () => spindle.userStorage.getJson<SceneSelection | null>(path, { userId, fallback: null })) : null,
+        ])
+        result = { catalog: options, selection: sceneSelection(selection), canReadImages: spindle.permissions.has('images') }
+        break
+      }
+      case 'qg_scene_save': {
+        if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
+        const path = sceneCardPath(message.cardId)
+        const selection = sceneSelection(message.selection)
+        if (!selection) throw new Error('Choose a connection, workflow and prompt mode first.')
+        await withSettings(userId, () => spindle.userStorage.setJson(path, selection, { userId }))
+        result = true
+        break
+      }
       case 'qg_portrait_catalog': {
         if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
-        result = { catalog: await catalog(userId), preferences: message.type === 'qg_portrait_catalog' ? await portraitPreferences(userId) : [], canReadImages: spindle.permissions.has('images') }
+        result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId), canReadImages: spindle.permissions.has('images') }
         break
       }
       case 'qg_saved_portraits': {

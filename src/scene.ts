@@ -1,6 +1,6 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
-import { control, defaultSelection, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
-import { emptyStep, isPortraitFile, supportsSourceImage, workflows, type Asset, type PortraitCatalog } from './model'
+import { control, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
+import { emptyStep, isPortraitFile, sceneDefaults, sceneWorkflow, supportsSourceImage, workflows, type Asset, type SceneCatalog } from './model'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
 import { generationProgress } from './progress'
@@ -16,24 +16,34 @@ interface Event {
   actionId: string; data: unknown; error?: string
 }
 const fromSCE = (e: Event) => e?.version === 1 && e.requester === 'story_continuity_engine'
-function details(title: string, text: string) {
+function details(title: string, content: string | HTMLTextAreaElement, open = false) {
   const group = el('details', '', 'qg-scene-info')
-  group.append(el('summary', title), el('div', text))
+  group.open = open
+  const body = typeof content === 'string' ? el('div', content) : content
+  if (typeof content !== 'string') content.setAttribute('aria-label', title)
+  group.append(el('summary', title), body)
   return group
 }
 
 export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: () => string) {
   let enabled = false
-  let active: { chatId: string; requestId: string; close: () => void } | undefined
+  let active: { chatId: string; cardId: string | null; requestId: string; close: () => void } | undefined
+  const inChat = (session: { chatId: string; cardId: string | null }) => {
+    const chat = ctx.getActiveChat()
+    return chat.chatId === session.chatId && chat.characterId === session.cardId
+  }
   const emit = (event: string, data: object) => ctx.events.emit?.(channel + event, { version: 1, provider: 'quick_gen', ...data })
   function open(event: Event) {
     if (!fromSCE(event) || !event.source || !Array.isArray(event.source.characters) || !event.requestId) return
     const { chatId, requestId, source } = event
     const reply = (status: string, error?: string) => emit('result', { chatId, requestId, status, error })
-    if (!enabled || active || !chatId || chatId !== ctx.getActiveChat().chatId) return reply('error', 'Reopen Scene in the active chat.')
+    // The active Lumiverse card owns the preferences, even if a different NPC
+    // is chosen as the reference subject for this particular scene.
+    const { characterId: cardId, chatId: activeChatId } = ctx.getActiveChat()
+    if (!enabled || active || !chatId || chatId !== activeChatId) return reply('error', 'Reopen Scene in the active chat.')
     const modal = ctx.ui.showModal({ title: 'QuickGen · Scene', width: 680, maxHeight: 850 })
-    const session = active = { chatId, requestId, close: () => modal.dismiss() }
-    const current = () => active === session && ctx.getActiveChat().chatId === chatId
+    const session = active = { chatId, cardId, requestId, close: () => modal.dismiss() }
+    const current = () => active === session && inChat(session)
     const pending = new Map<string, (response: Pick<Event, 'data' | 'error'>) => void>()
     function action<T>(action: string, data: object = {}): Promise<T> {
       const actionId = uid()
@@ -94,7 +104,28 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     reply('opened')
     picker.probe()
     const step = { ...emptyStep('image'), bypassLoras: true }
-    let data: PortraitCatalog
+    let data: SceneCatalog
+    const preferenceHint = el('small', '', 'qg-scene-preferences')
+    preferenceHint.setAttribute('role', 'status')
+    let saveRevision = 0
+    async function remember() {
+      if (!current() || !cardId) return
+      const revision = ++saveRevision
+      const { connectionId, workflowId, presetId } = step
+      const connection = data.catalog.connections.find(c => c.id === connectionId)
+      const workflow = workflows(connection).find(w => w.id === workflowId)
+      if (!workflow?.config.field_mappings.some(m => m.mappedAs === 'positive_prompt')) {
+        preferenceHint.textContent = 'Select a compatible workflow to save these choices.'
+        return
+      }
+      preferenceHint.textContent = 'Saving choices for this character…'
+      try {
+        await request('qg_scene_save', { cardId, selection: { connectionId, workflowId, presetId } })
+        if (current() && saveRevision === revision) preferenceHint.textContent = 'Connection, workflow and preset saved for this character.'
+      } catch {
+        if (current() && saveRevision === revision) preferenceHint.textContent = 'Could not save these choices. You can still use them in this scene.'
+      }
+    }
     let asset: Asset | undefined
     let fieldsOpen: boolean | undefined
     let characterId = source.characters[0]?.id ?? ''
@@ -103,14 +134,20 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     let includeVisual = source.tracked
     let confirmed = source.tracked
     let guide = true
-    let extra = ''
     let dirty = false
+    // Retain the disclosure elements across workflow, preset and reference changes.
+    const excerpt = details(source.label + ' · Swipe ' + (source.swipeId + 1), source.text)
+    const directions = el('textarea')
+    directions.placeholder = 'Framing, camera angle, lighting…'
+    const instructions = details('Additional instructions', directions)
     const positive = el('textarea')
     positive.rows = 5
     positive.placeholder = 'Generate a draft or enter your own image prompt.'
     positive.oninput = () => { step.prompt = positive.value; dirty = true; update() }
     const negative = el('textarea')
     negative.oninput = () => { step.negativePrompt = negative.value; dirty = true }
+    const positiveGroup = details('Positive prompt', positive, true)
+    const negativeGroup = details('Negative prompt', negative)
     const build = el('button', 'Generate Prompt', 'qg-outline')
     const controls = el('div', '', 'qg-reference-buttons')
     controls.append(build)
@@ -137,10 +174,14 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     }
     function choose(connectionId: string, workflowId: string) {
       Object.assign(step, { connectionId, workflowId, fields: {}, source: 'none', outputNodeId: '' })
-      defaultSelection(step, data.catalog)
+      if (!workflowId) {
+        const connection = data.catalog.connections.find(c => c.id === connectionId)
+        step.workflowId = sceneWorkflow(connection)?.id ?? ''
+      }
       asset = undefined
       fieldsOpen = undefined
       render()
+      void remember()
     }
     function render() {
       gallery.close()
@@ -159,10 +200,10 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
           step.negativePrompt = catalog.presets.find(p => p.id === id)?.negativePrompt ?? ''
         }
         render()
+        void remember()
       })))
+      form.append(preferenceHint)
       if (preset) form.append(details('View preset instructions', preset.prompt || 'Empty preset'))
-      form.append(el('strong', source.label + ' · Swipe ' + (source.swipeId + 1)))
-      const excerpt = el('div', source.text, 'qg-excerpt')
       form.append(excerpt)
       if (source.warning) form.append(el('p', source.warning))
       if (source.tracked) {
@@ -217,19 +258,15 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         }
         form.append(checkbox('Use reference for identity and scene for clothing and pose', guide, v => { guide = v }))
       }
-      const directions = el('textarea')
-      directions.value = extra
-      directions.placeholder = 'Framing, camera angle, lighting…'
-      directions.oninput = () => { extra = directions.value }
-      if (preset?.mode === 'parsed_custom') form.append(control('Additional instructions', directions))
+      if (preset?.mode === 'parsed_custom') form.append(instructions)
       build.textContent = preset?.mode === 'custom' ? 'Apply Prompt' : 'Generate Prompt'
       controls.hidden = !preset
       if (preset && !preset.prompt?.trim()) form.append(el('p', 'This preset has no instructions. Choose another or enter a manual prompt.'))
       positive.value = step.prompt
-      form.append(controls, control('Positive prompt', positive))
+      form.append(controls, positiveGroup)
       if (workflow?.config.field_mappings.some(m => m.mappedAs === 'negative_prompt')) {
         negative.value = step.negativePrompt
-        form.append(control('Negative prompt', negative))
+        form.append(negativeGroup)
       }
       if (fields.length && connection && workflow) {
         const assignment = characterId && connection.portraitOrigin && connection.canPreviewInputs !== false
@@ -271,12 +308,13 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         })
         const result = await action<{ prompt: string; negativePrompt: string }>('prompt', { input: {
           instructions: preset?.prompt, negativePrompt: preset?.negativePrompt, mode: preset?.mode,
-          characterIds: [...cast], limit, includeVisual, messageOnly: !source.tracked, extra,
+          characterIds: [...cast], limit, includeVisual, messageOnly: !source.tracked, extra: preset?.mode === 'parsed_custom' ? directions.value : '',
           hasReference,
           referenceCharacterId: characterId, guideReference: guide,
         } })
         if (!current()) return
         positive.value = step.prompt = result.prompt
+        positiveGroup.open = true
         negative.value = step.negativePrompt = result.negativePrompt
         dirty = false
         message('Review the prompt before generating your preview.')
@@ -324,13 +362,18 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         img.scrollIntoView?.({ block: 'nearest' })
       })
     }
-    void request<PortraitCatalog>('qg_scene_catalog').then(result => {
+    void request<SceneCatalog>('qg_scene_catalog', { cardId }).then(result => {
       if (!current()) return
       data = result
-      const preset = data.catalog.presets.find(p => p.id === data.catalog.activeId) ?? data.catalog.presets[0]
-      step.presetId = preset?.id ?? ''
-      step.negativePrompt = preset?.negativePrompt ?? ''
-      choose('', '')
+      const { catalog, selection } = data
+      Object.assign(step, sceneDefaults(catalog, selection))
+      step.negativePrompt = catalog.presets.find(p => p.id === step.presetId)?.negativePrompt ?? ''
+      preferenceHint.textContent = !cardId ? 'No active character card. Choices apply to this scene only.'
+        : !selection ? 'Changes to connection, workflow and preset are saved for this character.'
+        : selection.connectionId !== step.connectionId || selection.workflowId !== step.workflowId || selection.presetId !== step.presetId
+          ? 'Some saved choices are unavailable. Review the replacements before generating.'
+          : 'Using this character’s saved connection, workflow and preset.'
+      render()
     }).catch(failed)
   }
   const off = [
@@ -344,7 +387,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
   ]
   return {
     ready(value: boolean) { enabled = value && !!ctx.ui.showModal },
-    chatChanged() { if (active && active.chatId !== ctx.getActiveChat().chatId) active.close() },
+    chatChanged() { if (active && !inChat(active)) active.close() },
     destroy() { active?.close(); off.forEach(remove => remove?.()) },
   }
 }

@@ -1,4 +1,4 @@
-// QuickGen 0.4.1 — generated from src/.
+// QuickGen 0.4.2 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -20,6 +20,23 @@ function workflows(connection) {
     return entries.filter((entry) => !!entry?.id && !!entry?.config?.workflow_api_json);
   const config = connection?.metadata.comfyui;
   return config?.workflow_api_json ? [{ id: "__legacy__", name: "Imported workflow", config }] : [];
+}
+function sceneWorkflow(connection, preferredId) {
+  const list = workflows(connection).filter((w) => w.config.field_mappings?.some((m) => m.mappedAs === "positive_prompt"));
+  return list.find((w) => w.id === preferredId) ?? list.find((w) => w.id === connection?.metadata.comfyui_active_workflow_id) ?? list[0];
+}
+function sceneDefaults(catalog, saved) {
+  const { connections, presets } = catalog;
+  const preferred = connections.find((c) => c.id === saved?.connectionId);
+  const active = connections.find((c) => c.id === catalog.activeConnectionId);
+  const connection = [preferred, active, ...connections].find((c) => sceneWorkflow(c)) ?? active ?? connections[0];
+  const workflow = sceneWorkflow(connection, connection === preferred ? saved?.workflowId : undefined);
+  const preset = presets.find((p) => p.id === saved?.presetId) ?? presets.find((p) => p.id === catalog.activeId) ?? presets[0];
+  return {
+    connectionId: connection?.id ?? "",
+    workflowId: workflow?.id ?? "",
+    presetId: saved?.presetId === "" ? "" : preset?.id ?? ""
+  };
 }
 function supportsSourceImage(workflow) {
   return workflow?.config.field_mappings.some((mapping) => {
@@ -611,25 +628,34 @@ function generationProgress(ctx) {
 // src/scene.ts
 var channel = "quick_gen:scene:";
 var fromSCE = (e) => e?.version === 1 && e.requester === "story_continuity_engine";
-function details(title, text) {
+function details(title, content, open = false) {
   const group = el("details", "", "qg-scene-info");
-  group.append(el("summary", title), el("div", text));
+  group.open = open;
+  const body = typeof content === "string" ? el("div", content) : content;
+  if (typeof content !== "string")
+    content.setAttribute("aria-label", title);
+  group.append(el("summary", title), body);
   return group;
 }
 function sceneDialog(ctx, request, uid) {
   let enabled = false;
   let active;
+  const inChat = (session) => {
+    const chat = ctx.getActiveChat();
+    return chat.chatId === session.chatId && chat.characterId === session.cardId;
+  };
   const emit = (event, data) => ctx.events.emit?.(channel + event, { version: 1, provider: "quick_gen", ...data });
   function open(event) {
     if (!fromSCE(event) || !event.source || !Array.isArray(event.source.characters) || !event.requestId)
       return;
     const { chatId, requestId, source } = event;
     const reply = (status, error) => emit("result", { chatId, requestId, status, error });
-    if (!enabled || active || !chatId || chatId !== ctx.getActiveChat().chatId)
+    const { characterId: cardId, chatId: activeChatId } = ctx.getActiveChat();
+    if (!enabled || active || !chatId || chatId !== activeChatId)
       return reply("error", "Reopen Scene in the active chat.");
     const modal = ctx.ui.showModal({ title: "QuickGen · Scene", width: 680, maxHeight: 850 });
-    const session = active = { chatId, requestId, close: () => modal.dismiss() };
-    const current = () => active === session && ctx.getActiveChat().chatId === chatId;
+    const session = active = { chatId, cardId, requestId, close: () => modal.dismiss() };
+    const current = () => active === session && inChat(session);
     const pending = new Map;
     function action(action, data = {}) {
       const actionId = uid();
@@ -700,6 +726,30 @@ function sceneDialog(ctx, request, uid) {
     picker.probe();
     const step = { ...emptyStep("image"), bypassLoras: true };
     let data;
+    const preferenceHint = el("small", "", "qg-scene-preferences");
+    preferenceHint.setAttribute("role", "status");
+    let saveRevision = 0;
+    async function remember() {
+      if (!current() || !cardId)
+        return;
+      const revision = ++saveRevision;
+      const { connectionId, workflowId, presetId } = step;
+      const connection = data.catalog.connections.find((c) => c.id === connectionId);
+      const workflow = workflows(connection).find((w) => w.id === workflowId);
+      if (!workflow?.config.field_mappings.some((m) => m.mappedAs === "positive_prompt")) {
+        preferenceHint.textContent = "Select a compatible workflow to save these choices.";
+        return;
+      }
+      preferenceHint.textContent = "Saving choices for this character…";
+      try {
+        await request("qg_scene_save", { cardId, selection: { connectionId, workflowId, presetId } });
+        if (current() && saveRevision === revision)
+          preferenceHint.textContent = "Connection, workflow and preset saved for this character.";
+      } catch {
+        if (current() && saveRevision === revision)
+          preferenceHint.textContent = "Could not save these choices. You can still use them in this scene.";
+      }
+    }
     let asset;
     let fieldsOpen;
     let characterId = source.characters[0]?.id ?? "";
@@ -708,8 +758,11 @@ function sceneDialog(ctx, request, uid) {
     let includeVisual = source.tracked;
     let confirmed = source.tracked;
     let guide = true;
-    let extra = "";
     let dirty = false;
+    const excerpt = details(source.label + " · Swipe " + (source.swipeId + 1), source.text);
+    const directions = el("textarea");
+    directions.placeholder = "Framing, camera angle, lighting…";
+    const instructions = details("Additional instructions", directions);
     const positive = el("textarea");
     positive.rows = 5;
     positive.placeholder = "Generate a draft or enter your own image prompt.";
@@ -723,6 +776,8 @@ function sceneDialog(ctx, request, uid) {
       step.negativePrompt = negative.value;
       dirty = true;
     };
+    const positiveGroup = details("Positive prompt", positive, true);
+    const negativeGroup = details("Negative prompt", negative);
     const build = el("button", "Generate Prompt", "qg-outline");
     const controls = el("div", "", "qg-reference-buttons");
     controls.append(build);
@@ -760,10 +815,14 @@ function sceneDialog(ctx, request, uid) {
     }
     function choose(connectionId, workflowId) {
       Object.assign(step, { connectionId, workflowId, fields: {}, source: "none", outputNodeId: "" });
-      defaultSelection(step, data.catalog);
+      if (!workflowId) {
+        const connection = data.catalog.connections.find((c) => c.id === connectionId);
+        step.workflowId = sceneWorkflow(connection)?.id ?? "";
+      }
       asset = undefined;
       fieldsOpen = undefined;
       render();
+      remember();
     }
     function render() {
       gallery.close();
@@ -784,11 +843,11 @@ function sceneDialog(ctx, request, uid) {
           step.negativePrompt = catalog.presets.find((p) => p.id === id)?.negativePrompt ?? "";
         }
         render();
+        remember();
       })));
+      form.append(preferenceHint);
       if (preset)
         form.append(details("View preset instructions", preset.prompt || "Empty preset"));
-      form.append(el("strong", source.label + " · Swipe " + (source.swipeId + 1)));
-      const excerpt = el("div", source.text, "qg-excerpt");
       form.append(excerpt);
       if (source.warning)
         form.append(el("p", source.warning));
@@ -876,23 +935,17 @@ function sceneDialog(ctx, request, uid) {
           guide = v;
         }));
       }
-      const directions = el("textarea");
-      directions.value = extra;
-      directions.placeholder = "Framing, camera angle, lighting…";
-      directions.oninput = () => {
-        extra = directions.value;
-      };
       if (preset?.mode === "parsed_custom")
-        form.append(control("Additional instructions", directions));
+        form.append(instructions);
       build.textContent = preset?.mode === "custom" ? "Apply Prompt" : "Generate Prompt";
       controls.hidden = !preset;
       if (preset && !preset.prompt?.trim())
         form.append(el("p", "This preset has no instructions. Choose another or enter a manual prompt."));
       positive.value = step.prompt;
-      form.append(controls, control("Positive prompt", positive));
+      form.append(controls, positiveGroup);
       if (workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt")) {
         negative.value = step.negativePrompt;
-        form.append(control("Negative prompt", negative));
+        form.append(negativeGroup);
       }
       if (fields.length && connection && workflow) {
         const assignment = characterId && connection.portraitOrigin && connection.canPreviewInputs !== false ? action("assignment", { characterId, origin: connection.portraitOrigin }).catch((error) => {
@@ -946,7 +999,7 @@ function sceneDialog(ctx, request, uid) {
           limit,
           includeVisual,
           messageOnly: !source.tracked,
-          extra,
+          extra: preset?.mode === "parsed_custom" ? directions.value : "",
           hasReference,
           referenceCharacterId: characterId,
           guideReference: guide
@@ -954,6 +1007,7 @@ function sceneDialog(ctx, request, uid) {
         if (!current())
           return;
         positive.value = step.prompt = result.prompt;
+        positiveGroup.open = true;
         negative.value = step.negativePrompt = result.negativePrompt;
         dirty = false;
         message("Review the prompt before generating your preview.");
@@ -1005,14 +1059,15 @@ function sceneDialog(ctx, request, uid) {
         img.scrollIntoView?.({ block: "nearest" });
       });
     };
-    request("qg_scene_catalog").then((result) => {
+    request("qg_scene_catalog", { cardId }).then((result) => {
       if (!current())
         return;
       data = result;
-      const preset = data.catalog.presets.find((p) => p.id === data.catalog.activeId) ?? data.catalog.presets[0];
-      step.presetId = preset?.id ?? "";
-      step.negativePrompt = preset?.negativePrompt ?? "";
-      choose("", "");
+      const { catalog, selection } = data;
+      Object.assign(step, sceneDefaults(catalog, selection));
+      step.negativePrompt = catalog.presets.find((p) => p.id === step.presetId)?.negativePrompt ?? "";
+      preferenceHint.textContent = !cardId ? "No active character card. Choices apply to this scene only." : !selection ? "Changes to connection, workflow and preset are saved for this character." : selection.connectionId !== step.connectionId || selection.workflowId !== step.workflowId || selection.presetId !== step.presetId ? "Some saved choices are unavailable. Review the replacements before generating." : "Using this character’s saved connection, workflow and preset.";
+      render();
     }).catch(failed);
   }
   const off = [
@@ -1033,7 +1088,7 @@ function sceneDialog(ctx, request, uid) {
       enabled = value && !!ctx.ui.showModal;
     },
     chatChanged() {
-      if (active && active.chatId !== ctx.getActiveChat().chatId)
+      if (active && !inChat(active))
         active.close();
     },
     destroy() {
@@ -1578,8 +1633,15 @@ var styles = `
 .qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
 .qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
 .qg-scene fieldset>strong {display:block;margin:14px 0 7px}
-.qg-scene .qg-excerpt,.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
+.qg .qg-scene-preferences {display:block; margin:-8px 0 12px; line-height:1.5}
+.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
 .qg-scene details.qg-scene-info[open] {display:block}
+.qg-scene details.qg-scene-info {padding:0; margin:0}
+.qg-scene .qg-scene-info>summary {margin:0; padding:11px 0; color:var(--lumiverse-text); font-size:13px; font-weight:500}
+.qg-scene .qg-scene-info>summary::marker {color:var(--lumiverse-primary,#a78bfa)}
+.qg-scene .qg-scene-info>summary:hover {color:var(--lumiverse-primary,#a78bfa)}
+.qg-scene .qg-scene-info>textarea {display:block; margin:0 0 12px}
+.qg-scene .qg-scene-info+label:not(.qg-check) {margin-top:5px}
 .qg-scene .qg-check {display:flex;align-items:center;gap:6px;margin:10px 0}
 .qg-scene .qg-reference-buttons {margin:6px 0 12px}
 .qg-scene .qg-reference-buttons[hidden] {display:none}

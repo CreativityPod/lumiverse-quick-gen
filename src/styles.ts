@@ -74,8 +74,15 @@ export const styles = `
 .qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
 .qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
 .qg-scene fieldset>strong {display:block;margin:14px 0 7px}
-.qg-scene .qg-excerpt,.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
+.qg .qg-scene-preferences {display:block; margin:-8px 0 12px; line-height:1.5}
+.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
 .qg-scene details.qg-scene-info[open] {display:block}
+.qg-scene details.qg-scene-info {padding:0; margin:0}
+.qg-scene .qg-scene-info>summary {margin:0; padding:11px 0; color:var(--lumiverse-text); font-size:13px; font-weight:500}
+.qg-scene .qg-scene-info>summary::marker {color:var(--lumiverse-primary,#a78bfa)}
+.qg-scene .qg-scene-info>summary:hover {color:var(--lumiverse-primary,#a78bfa)}
+.qg-scene .qg-scene-info>textarea {display:block; margin:0 0 12px}
+.qg-scene .qg-scene-info+label:not(.qg-check) {margin-top:5px}
 .qg-scene .qg-check {display:flex;align-items:center;gap:6px;margin:10px 0}
 .qg-scene .qg-reference-buttons {margin:6px 0 12px}
 .qg-scene .qg-reference-buttons[hidden] {display:none}

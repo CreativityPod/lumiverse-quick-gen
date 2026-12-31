@@ -44,6 +44,31 @@ export function workflows(connection?: Connection): Workflow[] {
   return config?.workflow_api_json ? [{ id: '__legacy__', name: 'Imported workflow', config }] : []
 }
 
+export type SceneSelection = Pick<Step, 'connectionId' | 'workflowId' | 'presetId'>
+export interface SceneCatalog { catalog: Catalog; selection: SceneSelection | null; canReadImages: boolean }
+
+export function sceneWorkflow(connection?: Connection, preferredId?: string): Workflow | undefined {
+  const list = workflows(connection).filter(w => w.config.field_mappings?.some(m => m.mappedAs === 'positive_prompt'))
+  return list.find(w => w.id === preferredId)
+    ?? list.find(w => w.id === connection?.metadata.comfyui_active_workflow_id) ?? list[0]
+}
+
+// A workflow ID belongs to its connection. Never transplant a saved ID to a
+// fallback server, even when both happen to use the same ID (e.g. __legacy__).
+export function sceneDefaults(catalog: Catalog, saved?: SceneSelection | null): SceneSelection {
+  const { connections, presets } = catalog
+  const preferred = connections.find(c => c.id === saved?.connectionId)
+  const active = connections.find(c => c.id === catalog.activeConnectionId)
+  const connection = [preferred, active, ...connections].find(c => sceneWorkflow(c)) ?? active ?? connections[0]
+  const workflow = sceneWorkflow(connection, connection === preferred ? saved?.workflowId : undefined)
+  const preset = presets.find(p => p.id === saved?.presetId) ?? presets.find(p => p.id === catalog.activeId) ?? presets[0]
+  return {
+    connectionId: connection?.id ?? '', workflowId: workflow?.id ?? '',
+    // An explicitly selected Manual prompt is distinct from a missing preference.
+    presetId: saved?.presetId === '' ? '' : preset?.id ?? '',
+  }
+}
+
 export function supportsSourceImage(workflow?: Workflow): boolean {
   return workflow?.config.field_mappings.some((mapping) => {
     const node = workflow.config.workflow_api_json?.[mapping.nodeId]

@@ -59,6 +59,7 @@ async function harness(canReadImages = false) {
   const inserted: any[] = []
   const storage = new Map<string, any>([['selection.json', selection]])
   const connection = { id: 'conn', name: 'ComfyUI', provider: 'comfyui', metadata: { comfyui_workflows: workflows } }
+  const connections = [connection, { ...connection, id: 'studio', name: 'Studio' }]
   ;(globalThis as any).spindle = {
     chat: { appendMessage: async (chatId: string, message: unknown) => { inserted.push({ chatId, message }); return { id: 'inserted' } } },
     permissions: { has: (permission: string) => permission === 'chat_mutation' || permission === 'image_gen' || permission === 'cors_proxy' || (canReadImages && permission === 'images') },
@@ -75,8 +76,8 @@ async function harness(canReadImages = false) {
       setJson: async (path: string, value: any) => storage.set(path, structuredClone(value)),
     },
     imageGen: {
-      getPromptPresets: async () => ({ activeId: 'main', activeConnectionId: 'conn', presets: [{ id: 'main', name: 'Main', mode: 'parsed_custom', prompt: 'Use cinematic style', negativePrompt: 'text' }] }),
-      listConnections: async () => [connection],
+      getPromptPresets: async () => ({ activeId: 'main', activeConnectionId: 'conn', presets: [{ id: 'main', name: 'Main', mode: 'parsed_custom', prompt: 'Use cinematic style', negativePrompt: 'text' }, { id: 'sketch', name: 'Sketch', mode: 'parsed_custom', prompt: 'Draw a sketch', negativePrompt: 'blur' }] }),
+      listConnections: async () => connections,
       getConnection: async () => connection,
       cancelNative: async (job: string) => { cancelled.push(job); return true },
       generateNative: async (input: any) => {
@@ -95,6 +96,7 @@ async function harness(canReadImages = false) {
   }
   await import(`../src/backend.ts?portrait=${crypto.randomUUID()}`)
   let chatId = 'chat'
+  let cardId: string | null = 'card-ada'
   const teardown = setup({
     ui: {
       registerDrawerTab: () => ({ root: drawer, setBadge() {}, destroy() {} }),
@@ -117,7 +119,7 @@ async function harness(canReadImages = false) {
       }, emit,
     },
     permissions: { getGranted: async () => ['chat_mutation'] },
-    getActiveChat: () => ({ chatId }),
+    getActiveChat: () => ({ chatId, characterId: cardId }),
     onBackendMessage(callback: typeof receive) { receive = callback; return () => {} },
     sendToBackend(payload: any) { void send(structuredClone(payload), 'alice') },
   } as unknown as SpindleFrontendContext)
@@ -133,7 +135,7 @@ async function harness(canReadImages = false) {
   }
   const positive = () => document.querySelector('article textarea') as HTMLTextAreaElement
   const workflow = () => document.querySelectorAll<HTMLSelectElement>('article select')[1]!
-  const switchChat = () => { chatId = 'other'; emit('CHAT_SWITCHED', {}) }
+  const switchChat = (id = 'other', card: string | null = cardId) => { chatId = id; cardId = card; emit('CHAT_SWITCHED', {}) }
   const cleanup = () => { teardown(); dom.window.close() }
   const announce = () => emit('image_browser:picker:availability', { version: 1, provider: 'image_browser', available: true })
   const pick = async (imageId?: string) => {
@@ -446,8 +448,11 @@ test('Scene uses the selected Main Preset once, reviews a literal prompt and ins
     h.button('Use Ada’s portrait').click()
     await Bun.sleep(5)
     expect(h.button('Clear portrait').closest('details')?.open).toBe(true)
+    const editor = document.querySelector<HTMLTextAreaElement>('article textarea[aria-label="Positive prompt"]')!
+    editor.closest('details')!.open = false
     h.button('Generate Prompt').click()
     await Bun.sleep(5)
+    expect(editor.closest('details')!.open).toBe(true)
     expect(actions.find(a => a.action === 'prompt').input).toMatchObject({ mode: 'parsed_custom', instructions: 'Use cinematic style', hasReference: true, characterIds: ['a'], limit: 3 })
     const prompt = document.querySelectorAll<HTMLTextAreaElement>('article textarea')[1]!
     expect(prompt.value).toBe('Draft')
@@ -543,5 +548,78 @@ test('each Load Image field owns its portrait picker, thumbnail and clear action
     expect(h.calls[0].source_image_id).toBeUndefined()
     expect(h.calls[0].parameters.comfyui_field_values).toMatchObject({ init_image: 'pose.png', custom: { '6:image': path } })
     h.finish()
+  } finally { h.cleanup() }
+})
+
+test('Scene keeps collapsible sections and edits in the dialog, sharing only three selections between chats with the same card', async () => {
+  const h = await harness()
+  const open = async (chatId: string, cardId: string | null) => {
+    h.switchChat(chatId, cardId)
+    h.emit('quick_gen:scene:request', {
+      version: 1, requester: 'story_continuity_engine', chatId, requestId: 'scene-' + chatId,
+      source: { label: 'Turn 4', swipeId: 0, text: 'A quiet evening.', tracked: true, visual: 'Night', characters: [] },
+    })
+    await Bun.sleep(5)
+  }
+  const select = (n: number) => document.querySelectorAll<HTMLSelectElement>('article select')[n]
+  const choices = () => [select(0).value, select(1).value, select(2).value]
+  const section = (title: string) => [...document.querySelectorAll<HTMLDetailsElement>('article details')]
+    .find(group => group.querySelector('summary')?.textContent === title)
+  const toggle = (title: string) => section(title)!.querySelector('summary')!.click()
+  const input = (title: string) => section(title)!.querySelector('textarea')!
+  const turn = 'Turn 4 · Swipe 1'
+  const extra = 'Additional instructions'
+  const positive = 'Positive prompt'
+  const negative = 'Negative prompt'
+  try {
+    await open('one', 'ada')
+    expect(choices()).toEqual(['conn', 'default', 'main'])
+    expect(section(negative)).toBeUndefined()
+    expect(section(turn)!.open).toBe(false)
+    expect(section(extra)!.open).toBe(false)
+    expect(section(positive)!.open).toBe(true)
+    toggle(turn)
+    toggle(extra)
+    h.edit(input(extra), 'Low camera')
+    h.edit(input(positive), 'Only this scene')
+    toggle(positive)
+    h.edit(select(0), 'studio')
+    h.edit(select(1), 'portrait')
+    h.edit(select(2), 'sketch')
+    expect(section(negative)!.open).toBe(false)
+    toggle(negative)
+    h.edit(input(negative), 'No motion')
+    h.edit(select(1), 'default')
+    expect(section(negative)).toBeUndefined()
+    h.edit(select(1), 'portrait')
+    expect(section(turn)!.open).toBe(true)
+    expect(section(turn)!.textContent).toContain('A quiet evening.')
+    expect(section(extra)!.open).toBe(true)
+    expect(input(extra).value).toBe('Low camera')
+    expect(section(positive)!.open).toBe(false)
+    expect(input(positive).value).toBe('Only this scene')
+    expect(section(negative)!.open).toBe(true)
+    expect(input(negative).value).toBe('No motion')
+    h.button('Cancel').click()
+    await open('two', 'ada')
+    expect(choices()).toEqual(['studio', 'portrait', 'sketch'])
+    expect(input(positive).value).toBe('')
+    expect(input(extra).value).toBe('')
+    expect(input(negative).value).toBe('blur')
+    expect(h.storage.get('scene-card-ada.json')).toEqual({ connectionId: 'studio', workflowId: 'portrait', presetId: 'sketch' })
+    await open('three', 'bob')
+    expect(choices()).toEqual(['conn', 'default', 'main'])
+    h.edit(select(2), '')
+    expect(section(extra)).toBeUndefined()
+    await open('four', 'bob')
+    expect(choices()).toEqual(['conn', 'default', ''])
+    await open('five', null)
+    h.edit(select(1), 'portrait')
+    await open('six', null)
+    expect(choices()).toEqual(['conn', 'default', 'main'])
+    await open('seven', 'ada')
+    expect(choices()).toEqual(['studio', 'portrait', 'sketch'])
+    expect(h.storage.get('selection.json')).toEqual(h.selection)
+    expect(h.storage.size).toBe(3)
   } finally { h.cleanup() }
 })

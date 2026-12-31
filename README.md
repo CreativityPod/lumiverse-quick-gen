@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.4.1
+**Current version:** 0.4.2
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -17,6 +17,12 @@ To update QuickGen, replace the installed extension files with the latest versio
 ## Generate a scene from chat
 
 With Story Continuity Engine 1.12.0 or later enabled, click **Generate Scene with QuickGen** on an assistant reply. Review the selected message and swipe, choose a workflow and Main Preset, then select a reference if needed.
+
+QuickGen remembers your **ComfyUI connection**, **Workflow** and **Main Preset** (including **Manual prompt**) for the active character card on your Lumiverse account. Changes save as soon as you select a compatible workflow, even if you close Scene without generating. Other chats with that card share the choices. Choosing a different reference character keeps the settings tied to the chat’s active card. Without an active card, changes apply only to this scene.
+
+If a saved choice is unavailable, Scene tries your active ImgGen defaults and then the first compatible option. Review any replacements before generating. Scene keeps drafts, extra instructions and reference selections only while the dialog is open.
+
+Click the turn and swipe heading, **Additional instructions**, **Positive prompt** or **Negative prompt** to expand or collapse that section. Only Positive prompt starts open. It opens again when you generate or apply a prompt. Chat-aware presets show the additional instructions field. Workflows with a negative prompt mapping show the negative prompt editor.
 
 - **Generate Prompt** uses chat-aware Main Preset instructions with SCE's tracking connection. The message count includes the selected reply and stops there. Adjust the cast, tracked details and directions before generating.
 - **Apply Prompt** fills a Custom preset without an LLM call. **Manual prompt** lets you enter the prompt yourself. Scene supports the SCE visual macro at the selected checkpoint. Other live macros require plain-text replacements.
@@ -69,6 +75,7 @@ During portrait generation, outside clicks are ignored. Select **×** or **Cance
 
 ## Version history
 
+- **0.4.2** — Scene remembers your connection, workflow and Main Preset per character card on your account. Collapse the selected reply, instructions and prompt editors independently.
 - **0.4.1** — Moved Saved Portraits under each Load Image input in Workflow fields and removed the duplicate label and Target field selector.
 - **0.4.0** — Generate a scene from a selected reply with SCE 1.12.0. Added Saved Portraits to compatible workflows in the drawer, Portrait and Scene.
 - **0.3.1** — Added a searchable thumbnail gallery beside Load Image dropdowns in the drawer and Portrait. Portrait uses the reference prompt when a Load Image field supplies an image.
