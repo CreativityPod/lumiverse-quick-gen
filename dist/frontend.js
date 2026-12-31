@@ -877,6 +877,87 @@ function imagePicker(ctx, uid, lookup, changed) {
   };
 }
 
+// src/generation-dialog.ts
+function generationDialog(ctx, { title, maxHeight, root, status, onDismiss }) {
+  let modal;
+  const review = Array.from(root.childNodes);
+  let running = false;
+  function mount(persistent) {
+    const previous = modal;
+    const next = ctx.ui.showModal({ title, width: persistent ? 460 : 680, maxHeight, persistent });
+    modal = next;
+    next.onDismiss(() => {
+      if (modal !== next)
+        return;
+      modal = undefined;
+      running = false;
+      onDismiss();
+    });
+    next.root.append(root);
+    previous?.dismiss();
+  }
+  function start(kind) {
+    mount(true);
+    running = true;
+    const close = el("button", "×", "qg-portrait-close");
+    close.setAttribute("aria-label", "Close " + kind + " generation");
+    const stop = el("button", kind === "portrait" ? "Cancel generation" : "Cancel");
+    const confirm = el("button", "Cancel generation", "qg-danger");
+    const resume = el("button", "Continue generating", "qg-primary");
+    const actions = el("div", "", "qg-actions");
+    const question = el("div", "", "qg-cancel-question");
+    question.setAttribute("role", "alert");
+    question.append(el("strong", "Cancel " + kind + " generation?"), el("p", kind === "portrait" ? "Closing this window will request cancellation of the current portrait." : "Generation continues while you decide. Cancelling closes Scene and discards your draft."));
+    function showProgress(asking) {
+      if (!running)
+        return;
+      if (asking) {
+        root.replaceChildren(status, question, actions);
+        actions.replaceChildren(confirm, resume);
+        resume.focus();
+      } else {
+        root.replaceChildren(close, status, actions);
+        actions.replaceChildren(stop);
+        stop.focus();
+      }
+    }
+    close.onclick = stop.onclick = () => showProgress(true);
+    resume.onclick = () => showProgress(false);
+    confirm.onclick = () => {
+      if (running && root.contains(confirm))
+        modal?.dismiss();
+    };
+    root.onkeydown = (event) => {
+      const asking = root.contains(question);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          showProgress(!asking);
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        const [first, second] = asking ? [confirm, resume] : [close, stop];
+        if (event.target === first)
+          second.focus();
+        else
+          first.focus();
+      }
+    };
+    showProgress(false);
+  }
+  function finish() {
+    if (!running)
+      return;
+    running = false;
+    root.onkeydown = null;
+    root.replaceChildren(...review);
+    try {
+      mount(false);
+    } catch {}
+  }
+  return { open: () => mount(false), start, finish, close: () => modal?.dismiss() };
+}
+
 // src/progress.ts
 function generationProgress(ctx) {
   const label = el("div");
@@ -979,8 +1060,7 @@ function sceneDialog(ctx, request, uid) {
     const { characterId: cardId, chatId: activeChatId } = ctx.getActiveChat();
     if (!enabled || active || !chatId || chatId !== activeChatId)
       return reply("error", "Reopen Scene in the active chat.");
-    const modal = ctx.ui.showModal({ title: "QuickGen · Scene", width: 680, maxHeight: 850 });
-    const session = active = { chatId, cardId, requestId, close: () => modal.dismiss() };
+    const session = { chatId, cardId, requestId, close: () => dialog.close() };
     const current = () => active === session && inChat(session);
     const pending = new Map;
     function action(action, data = {}) {
@@ -1013,7 +1093,6 @@ function sceneDialog(ctx, request, uid) {
     generate.disabled = true;
     actions.append(cancel, generate);
     root.append(form, status, preview, actions);
-    modal.root.append(root);
     const message = (text, error = false) => {
       status.setAttribute("role", error ? "alert" : "status");
       status.textContent = text;
@@ -1035,7 +1114,7 @@ function sceneDialog(ctx, request, uid) {
         request("qg_scene_cancel", { jobId }).catch(() => {});
       jobId = "";
     }
-    modal.onDismiss(() => {
+    function onDismiss() {
       if (active !== session)
         return;
       active = undefined;
@@ -1046,7 +1125,17 @@ function sceneDialog(ctx, request, uid) {
       gallery.close();
       picker.destroy();
       reply("closed");
-    });
+    }
+    const dialog = generationDialog(ctx, { title: "QuickGen · Scene", maxHeight: 850, root, status, onDismiss });
+    try {
+      dialog.open();
+    } catch (reason) {
+      offResponse();
+      picker.destroy();
+      reply("error", String(reason));
+      return;
+    }
+    active = session;
     cancel.onclick = session.close;
     reply("opened");
     picker.probe();
@@ -1122,7 +1211,7 @@ function sceneDialog(ctx, request, uid) {
       wrapper.append(box, document.createTextNode(label));
       return wrapper;
     }
-    async function run(label, task) {
+    async function run(label, task, generation) {
       if (busy || !current())
         return;
       busy = true;
@@ -1130,6 +1219,8 @@ function sceneDialog(ctx, request, uid) {
       update();
       message(label);
       try {
+        if (generation)
+          dialog.start(generation);
         await task();
       } catch (error) {
         stop();
@@ -1137,8 +1228,16 @@ function sceneDialog(ctx, request, uid) {
       } finally {
         busy = false;
         if (current()) {
+          if (generation)
+            dialog.finish();
           cancel.textContent = preview.childElementCount ? "Close" : "Cancel";
           update();
+          if (generation === "prompt")
+            positive.focus();
+          if (generation === "scene") {
+            generate.focus();
+            preview.querySelector("img")?.scrollIntoView?.({ block: "nearest" });
+          }
         }
       }
     }
@@ -1399,7 +1498,7 @@ function sceneDialog(ctx, request, uid) {
         negative.value = step.negativePrompt = result.negativePrompt;
         dirty = false;
         message("Review the prompt before generating your preview.");
-      });
+      }, preset?.mode === "custom" ? undefined : "prompt");
     }
     generate.onclick = () => {
       for (const input of form.querySelectorAll("input")) {
@@ -1443,9 +1542,7 @@ function sceneDialog(ctx, request, uid) {
         preview.replaceChildren(img, save, insert);
         message("Preview saved to Lumiverse. Insert adds a new message at the end of this chat.");
         generate.textContent = "Regenerate";
-        cancel.textContent = "Close";
-        img.scrollIntoView?.({ block: "nearest" });
-      });
+      }, "scene");
     };
     request("qg_scene_catalog", { cardId }).then((result) => {
       if (!current())
@@ -1516,7 +1613,6 @@ function portraitDialog(ctx, request, uid) {
       reply("error", { error: active ? "Close the current portrait review first." : "Reopen Living Cast in the active chat." });
       return;
     }
-    let modal;
     const root = el("div", "", "qg qg-portrait");
     const form = el("fieldset");
     const status = el("div", "Loading saved ComfyUI workflows…", "qg-status");
@@ -1545,7 +1641,7 @@ function portraitDialog(ctx, request, uid) {
     const drafts = new Map;
     const key = (value) => JSON.stringify([value.connectionId, value.workflowId]);
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId;
-    const session = { id: requestId, chatId, close: () => modal.dismiss() };
+    const session = { id: requestId, chatId, close: () => dialog.close() };
     const progress = generationProgress(ctx);
     function stopJob() {
       progress.clear();
@@ -1553,34 +1649,28 @@ function portraitDialog(ctx, request, uid) {
         request("qg_portrait_cancel", { jobId }).catch(() => {});
       jobId = undefined;
     }
-    function mount(running) {
-      const previous = modal;
-      const next = ctx.ui.showModal({
-        title: "QuickGen · Portrait — " + name,
-        width: running ? 460 : 680,
-        maxHeight: 820,
-        persistent: running
-      });
-      modal = next;
-      next.onDismiss(() => {
-        if (modal !== next || active !== session)
+    const lookup = (imageId) => request("qg_source_image", { imageId });
+    const picker = imagePicker(ctx, uid, lookup, () => {
+      if (current())
+        updatePicker();
+    });
+    const dialog = generationDialog(ctx, {
+      title: "QuickGen · Portrait — " + name,
+      maxHeight: 820,
+      root,
+      status,
+      onDismiss() {
+        if (active !== session)
           return;
         active = undefined;
         gallery.close();
         picker.destroy();
         stopJob();
         reply("cancelled");
-      });
-      next.root.append(root);
-      previous?.dismiss();
-    }
-    const lookup = (imageId) => request("qg_source_image", { imageId });
-    const picker = imagePicker(ctx, uid, lookup, () => {
-      if (current())
-        updatePicker();
+      }
     });
     try {
-      mount(false);
+      dialog.open();
     } catch (reason) {
       picker.destroy();
       reply("error", { error: String(reason) });
@@ -1589,51 +1679,6 @@ function portraitDialog(ctx, request, uid) {
     active = session;
     picker.probe();
     cancel.onclick = session.close;
-    const close = el("button", "×", "qg-portrait-close");
-    close.setAttribute("aria-label", "Close portrait generation");
-    const stop = el("button", "Cancel generation");
-    const confirm = el("button", "Cancel generation", "qg-danger");
-    const resume = el("button", "Continue generating", "qg-primary");
-    const question = el("div", "", "qg-cancel-question");
-    question.setAttribute("role", "alert");
-    question.append(el("strong", "Cancel portrait generation?"), el("p", "Closing this window will request cancellation of the current portrait."));
-    function showProgress(asking) {
-      if (!jobId || !current())
-        return;
-      if (asking) {
-        root.replaceChildren(status, question, actions);
-        actions.replaceChildren(confirm, resume);
-        resume.focus();
-      } else {
-        root.replaceChildren(close, status, actions);
-        actions.replaceChildren(stop);
-        stop.focus();
-      }
-    }
-    close.onclick = stop.onclick = () => showProgress(true);
-    resume.onclick = () => showProgress(false);
-    confirm.onclick = () => {
-      if (jobId && current() && root.contains(confirm))
-        session.close();
-    };
-    root.onkeydown = (event) => {
-      if (!jobId || !current())
-        return;
-      const asking = root.contains(question);
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat)
-          showProgress(!asking);
-      } else if (event.key === "Tab") {
-        event.preventDefault();
-        const [first, second] = asking ? [confirm, resume] : [close, stop];
-        if (event.target === first)
-          second.focus();
-        else
-          first.focus();
-      }
-    };
     reply("opened");
     cancel.focus();
     function message(text, error = false) {
@@ -1848,14 +1893,13 @@ function portraitDialog(ctx, request, uid) {
       }
       gallery.close();
       try {
-        mount(true);
+        dialog.start("portrait");
       } catch (reason) {
         failed(reason);
         return;
       }
       jobId = uid();
       message("Generating portrait…");
-      showProgress(false);
       try {
         progress.show(status, jobId, chatId);
         const result = await request("qg_portrait_generate", {
@@ -1869,7 +1913,7 @@ function portraitDialog(ctx, request, uid) {
         jobId = undefined;
         active = undefined;
         picker.destroy();
-        modal.dismiss();
+        dialog.close();
         const files = Object.fromEntries(Object.entries(step.fields).filter(([, value]) => isPortraitFile(value)));
         reply("selected", {
           imageId: result.imageId,
@@ -1886,11 +1930,7 @@ function portraitDialog(ctx, request, uid) {
         if (!current())
           return;
         stopJob();
-        actions.replaceChildren(cancel, generate);
-        root.replaceChildren(form, status, actions);
-        try {
-          mount(false);
-        } catch {}
+        dialog.finish();
         updatePicker();
         failed(reason);
         generate.focus();

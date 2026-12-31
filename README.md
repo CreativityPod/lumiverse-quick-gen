@@ -34,6 +34,8 @@ For workflows with multiple references, choose a character for each input or lea
 - **Apply Prompt** fills a Custom preset without an LLM call. **Manual prompt** lets you enter the prompt yourself. Scene supports the SCE visual macro at the selected checkpoint. Other live macros require plain-text replacements.
 - **Generate Image** submits the reviewed text with native rewriting disabled. **Regenerate** retains your edits. Save the preview or use **Insert into chat** to append a new message. The original reply stays unchanged.
 
+While Scene generates a prompt or image, select **×**, **Cancel** or press **Escape** to review your choice. Generation continues until you confirm **Cancel generation**. Choose **Continue generating** to return to progress. If the result arrives first, Scene shows the prompt or image for review. Clicking outside the dialog has no effect during generation.
+
 ### Saved Portraits
 
 In the drawer, Portrait and Scene, expose a standard ComfyUI Load Image node's image input as a custom field. Grant QuickGen CORS Proxy access and install ComfyUI-LivingCast on that server. Open **Reference images** in Scene or **Workflow fields** in Portrait and the drawer. Click **Saved Portraits** directly below the Load Image input you want to fill. Select a thumbnail and confirm **Use image**. The preview and **Clear portrait** appear under that same input. Other image fields keep their values. QuickGen verifies the server-relative path before submission. Saved portrait choices are temporary and do not become defaults for other subjects.
@@ -59,7 +61,7 @@ Portrait also offers the current Living Cast assignment when its server address 
 - **Image Browser integration:** Select **Image Browser** to browse generated images and uploads, search the full library, and choose one source image. Select **Use image** to confirm or **Cancel** to keep the current source. Image Browser v0.1.9 or later must be enabled with its **Images** permission; otherwise, the button is disabled.
 - **Find the current source:** Reopen **Image Browser** to reveal your selected source on its current page. Uploaded images open in Non-generated. With no specific source image, or if the selected image is unavailable, the picker starts on Generated page 1.
 - **Chat output:** Preview a result, insert it as a new chat message, or attach it to the last message. Unposted image previews can also be added to chat afterward. For videos, select the chat output before generating.
-- **Progress and cancellation:** The drawer and portrait dialog show a progress bar as soon as generation starts. It animates while waiting for step counts and shows the current node and sampling steps when available. Step counts apply to the current sampling stage. You can cancel an active run and open completed images or videos.
+- **Progress and cancellation:** The drawer, Portrait and Scene show a progress bar as soon as generation starts. It animates while waiting for step counts and shows the current node and sampling steps when available. Step counts apply to the current sampling stage. You can cancel an active run and open completed images or videos.
 - **Result status:** See whether a result has been inserted or attached. Unavailable media displays an explanatory message. Prompt details are hidden during generation and when the corresponding result is unavailable.
 
 ### Generate a result

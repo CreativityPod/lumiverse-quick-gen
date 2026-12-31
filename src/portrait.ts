@@ -2,6 +2,7 @@ import { portraitFiles, type Assignment } from './portrait-files'
 import { isPortraitFile } from './model'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
+import { generationDialog } from './generation-dialog'
 import { generationProgress } from './progress'
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, defaultSelection, el, runOptions, workflowFields, workflowSelectors } from './controls'
@@ -46,7 +47,6 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       return
     }
 
-    let modal: ReturnType<typeof ctx.ui.showModal>
     const root = el('div', '', 'qg qg-portrait')
     const form = el('fieldset')
     const status = el('div', 'Loading saved ComfyUI workflows…', 'qg-status')
@@ -76,80 +76,32 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
     const drafts = new Map<string, { step: Step; composition: string }>()
     const key = (value: Step) => JSON.stringify([value.connectionId, value.workflowId])
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId
-    const session = { id: requestId, chatId, close: () => modal.dismiss() }
+    const session = { id: requestId, chatId, close: () => dialog.close() }
     const progress = generationProgress(ctx)
     function stopJob() {
       progress.clear()
       if (jobId) void request('qg_portrait_cancel', { jobId }).catch(() => {})
       jobId = undefined
     }
-    // Lumiverse fixes backdrop and native close behavior at creation time.
-    // Move the same content to a persistent modal only while a job runs.
-    function mount(running: boolean) {
-      const previous = modal
-      const next = ctx.ui.showModal({
-        title: 'QuickGen · Portrait — ' + name, width: running ? 460 : 680,
-        maxHeight: 820, persistent: running,
-      })
-      modal = next
-      next.onDismiss(() => {
-        if (modal !== next || active !== session) return
+    const lookup = (imageId: unknown) => request<Asset>('qg_source_image', { imageId })
+    const picker = imagePicker(ctx, uid, lookup, () => { if (current()) updatePicker() })
+    const dialog = generationDialog(ctx, {
+      title: 'QuickGen · Portrait — ' + name, maxHeight: 820, root, status,
+      onDismiss() {
+        if (active !== session) return
         active = undefined
         gallery.close()
         picker.destroy()
         stopJob()
         reply('cancelled')
-      })
-      next.root.append(root)
-      previous?.dismiss()
-    }
-    const lookup = (imageId: unknown) => request<Asset>('qg_source_image', { imageId })
-    const picker = imagePicker(ctx, uid, lookup, () => { if (current()) updatePicker() })
-    try { mount(false) }
+      },
+    })
+    try { dialog.open() }
     catch (reason) { picker.destroy(); reply('error', { error: String(reason) }); return }
     active = session
     picker.probe()
     cancel.onclick = session.close
 
-    const close = el('button', '×', 'qg-portrait-close')
-    close.setAttribute('aria-label', 'Close portrait generation')
-    const stop = el('button', 'Cancel generation')
-    const confirm = el('button', 'Cancel generation', 'qg-danger')
-    const resume = el('button', 'Continue generating', 'qg-primary')
-    const question = el('div', '', 'qg-cancel-question')
-    question.setAttribute('role', 'alert')
-    question.append(el('strong', 'Cancel portrait generation?'),
-      el('p', 'Closing this window will request cancellation of the current portrait.'))
-    function showProgress(asking: boolean) {
-      if (!jobId || !current()) return
-      if (asking) {
-        root.replaceChildren(status, question, actions)
-        actions.replaceChildren(confirm, resume)
-        resume.focus()
-      } else {
-        root.replaceChildren(close, status, actions)
-        actions.replaceChildren(stop)
-        stop.focus()
-      }
-    }
-    close.onclick = stop.onclick = () => showProgress(true)
-    resume.onclick = () => showProgress(false)
-    confirm.onclick = () => { if (jobId && current() && root.contains(confirm)) session.close() }
-    root.onkeydown = event => {
-      if (!jobId || !current()) return
-      const asking = root.contains(question)
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        if (!event.repeat) showProgress(!asking)
-      } else if (event.key === 'Tab') {
-        // Both progress and confirmation have just two available controls.
-        event.preventDefault()
-        const [first, second] = asking ? [confirm, resume] : [close, stop]
-        if (event.target === first) second.focus()
-        else first.focus()
-      }
-    }
     reply('opened')
     cancel.focus()
 
@@ -340,11 +292,10 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         return
       }
       gallery.close()
-      try { mount(true) }
+      try { dialog.start('portrait') }
       catch (reason) { failed(reason); return }
       jobId = uid()
       message('Generating portrait…')
-      showProgress(false)
       try {
         progress.show(status, jobId, chatId)
         const result = await request<{ imageId: string }>('qg_portrait_generate', {
@@ -355,7 +306,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
         jobId = undefined
         active = undefined
         picker.destroy()
-        modal.dismiss()
+        dialog.close()
         const files = Object.fromEntries(Object.entries(step.fields).filter(([, value]) => isPortraitFile(value)))
         // Older SCE versions understand only the character draft.
         reply('selected', {
@@ -368,10 +319,7 @@ export function portraitDialog(ctx: SpindleFrontendContext, request: Request, ui
       } catch (reason) {
         if (!current()) return
         stopJob()
-        actions.replaceChildren(cancel, generate)
-        root.replaceChildren(form, status, actions)
-        // Even if the host cannot restore a dismissible modal, Cancel still works.
-        try { mount(false) } catch { /* Keep the review in the existing modal. */ }
+        dialog.finish()
         updatePicker()
         failed(reason)
         generate.focus()

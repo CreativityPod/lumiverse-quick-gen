@@ -6,6 +6,7 @@ import { scenePortraits } from './scene-portraits'
 import { sceneGuidance, sceneReferences } from './scene-references'
 import { inputGallery } from './input-gallery'
 import { imagePicker } from './image-picker'
+import { generationDialog } from './generation-dialog'
 import { generationProgress } from './progress'
 import { portraitFiles, type Assignment, type Request } from './portrait-files'
 
@@ -69,8 +70,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     // is chosen as the reference subject for this particular scene.
     const { characterId: cardId, chatId: activeChatId } = ctx.getActiveChat()
     if (!enabled || active || !chatId || chatId !== activeChatId) return reply('error', 'Reopen Scene in the active chat.')
-    const modal = ctx.ui.showModal({ title: 'QuickGen · Scene', width: 680, maxHeight: 850 })
-    const session = active = { chatId, cardId, requestId, close: () => modal.dismiss() }
+    const session = { chatId, cardId, requestId, close: () => dialog.close() }
     const current = () => active === session && inChat(session)
     const pending = new Map<string, (response: Pick<Event, 'data' | 'error'>) => void>()
     function action<T>(action: string, data: object = {}): Promise<T> {
@@ -100,7 +100,6 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     generate.disabled = true
     actions.append(cancel, generate)
     root.append(form, status, preview, actions)
-    modal.root.append(root)
     const message = (text: string, error = false) => {
       status.setAttribute('role', error ? 'alert' : 'status')
       status.textContent = text
@@ -118,7 +117,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       if (jobId) void request('qg_scene_cancel', { jobId }).catch(() => {})
       jobId = ''
     }
-    modal.onDismiss(() => {
+    function onDismiss() {
       if (active !== session) return
       active = undefined
       stop()
@@ -127,7 +126,11 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       gallery.close()
       picker.destroy()
       reply('closed')
-    })
+    }
+    const dialog = generationDialog(ctx, { title: 'QuickGen · Scene', maxHeight: 850, root, status, onDismiss })
+    try { dialog.open() }
+    catch (reason) { offResponse(); picker.destroy(); reply('error', String(reason)); return }
+    active = session
     cancel.onclick = session.close
     reply('opened')
     picker.probe()
@@ -193,16 +196,30 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       wrapper.append(box, document.createTextNode(label))
       return wrapper
     }
-    async function run(label: string, task: () => Promise<void>) {
+    async function run(label: string, task: () => Promise<void>, generation?: 'scene' | 'prompt') {
       if (busy || !current()) return
       busy = true
       cancel.textContent = 'Cancel'
       update()
       message(label)
-      try { await task() } catch (error) { stop(); failed(error) }
-      finally {
+      try {
+        if (generation) dialog.start(generation)
+        await task()
+      } catch (error) {
+        stop()
+        failed(error)
+      } finally {
         busy = false
-        if (current()) { cancel.textContent = preview.childElementCount ? 'Close' : 'Cancel'; update() }
+        if (current()) {
+          if (generation) dialog.finish()
+          cancel.textContent = preview.childElementCount ? 'Close' : 'Cancel'
+          update()
+          if (generation === 'prompt') positive.focus()
+          if (generation === 'scene') {
+            generate.focus()
+            preview.querySelector('img')?.scrollIntoView?.({ block: 'nearest' })
+          }
+        }
       }
     }
     function choose(connectionId: string, workflowId: string) {
@@ -409,7 +426,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         negative.value = step.negativePrompt = result.negativePrompt
         dirty = false
         message('Review the prompt before generating your preview.')
-      })
+      }, preset?.mode === 'custom' ? undefined : 'prompt')
     }
 
     generate.onclick = () => {
@@ -449,9 +466,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         preview.replaceChildren(img, save, insert)
         message('Preview saved to Lumiverse. Insert adds a new message at the end of this chat.')
         generate.textContent = 'Regenerate'
-        cancel.textContent = 'Close'
-        img.scrollIntoView?.({ block: 'nearest' })
-      })
+      }, 'scene')
     }
     void request<SceneCatalog>('qg_scene_catalog', { cardId }).then(result => {
       if (!current()) return

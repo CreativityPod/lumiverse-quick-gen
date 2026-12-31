@@ -975,3 +975,108 @@ test('Scene resolves loopback aliases and remembers custom Living Cast URLs acro
     expect(h.drawer.querySelector('.qg-living-cast')).toBeNull()
   } finally { h.cleanup() }
 })
+
+async function sceneGeneration() {
+  const h = await harness()
+  const prefix = 'quick_gen:scene:'
+  const envelope = { version: 1, requester: 'story_continuity_engine', chatId: 'chat', requestId: 'scene' }
+  const statuses: string[] = []
+  const prompts: string[] = []
+  const respond = (actionId: string, data: object) => h.emit(prefix + 'response', { ...envelope, actionId, data })
+  h.events.set(prefix + 'result', new Set([m => statuses.push(m.status)]))
+  h.events.set(prefix + 'action', new Set([m => {
+    if (m.action === 'check') respond(m.actionId, {})
+    if (m.action === 'prompt') prompts.push(m.actionId)
+  }]))
+  h.emit(prefix + 'request', { ...envelope, source: { swipeId: 0, text: 'Ada waved.', tracked: true, visual: '', characters: [] } })
+  await Bun.sleep(5)
+  const editor = document.querySelector<HTMLTextAreaElement>('article textarea[aria-label="Positive prompt"]')!
+  h.edit(editor, 'Reviewed')
+  return { ...h, editor, statuses, prompts, respond }
+}
+
+test('Scene keeps one image job running through close and Continue, then cancels only on confirmation', async () => {
+  const h = await sceneGeneration()
+  try {
+    h.button('Generate Image').click()
+    await Bun.sleep(5)
+    expect(document.querySelectorAll('article')).toHaveLength(1)
+    document.querySelector('article')!.click()
+    h.button('×').click()
+    expect(document.activeElement).toBe(h.button('Continue generating'))
+    expect(document.querySelector('.qg-cancel-question')?.textContent).toContain('Cancel scene generation?')
+    h.progress({ step: 5, totalSteps: 20 })
+    expect(h.bar()?.value).toBe(5)
+    h.button('Continue generating').click()
+    expect(h.bar()?.value).toBe(5)
+    h.button('Cancel').click()
+    expect(h.calls).toHaveLength(1)
+    expect(h.statuses).toEqual(['opened'])
+    expect(h.cancelled).toEqual([])
+    h.button('Cancel generation').click()
+    expect(h.cancelled).toEqual([h.calls[0].clientJobId])
+    expect(h.events.get('IMAGE_GEN_PROGRESS')?.size).toBe(0)
+    h.finish()
+    await Bun.sleep(5)
+    expect(h.statuses).toEqual(['opened', 'closed'])
+    expect(document.querySelector('article')).toBeNull()
+    expect(h.inserted).toHaveLength(0)
+  } finally { h.cleanup() }
+})
+
+test('Scene returns to the draft and preview when a job finishes or fails during confirmation', async () => {
+  const h = await sceneGeneration()
+  try {
+    h.button('Generate Image').click()
+    await Bun.sleep(5)
+    const escape = () => document.activeElement!.dispatchEvent(new document.defaultView!.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    escape()
+    expect(document.activeElement).toBe(h.button('Continue generating'))
+    escape()
+    expect(document.activeElement).toBe(h.button('Cancel'))
+    h.button('Cancel').click()
+    const stale = h.button('Cancel generation')
+    h.finish()
+    await Bun.sleep(5)
+    stale.click()
+    expect(h.cancelled).toEqual([])
+    const image = document.querySelector('.qg-scene-preview img')
+    expect(image).not.toBeNull()
+    expect(document.querySelector('.qg-cancel-question')).toBeNull()
+    h.button('Regenerate').click()
+    await Bun.sleep(5)
+    h.button('×').click()
+    h.fail()
+    await Bun.sleep(5)
+    expect(document.querySelector('article')?.textContent).toContain('Generation failed')
+    expect(document.querySelector('.qg-scene-preview img')).toBe(image)
+    expect(h.editor.value).toBe('Reviewed')
+    expect(h.button('Regenerate').disabled).toBe(false)
+    h.button('Close').click()
+    expect(h.statuses).toEqual(['opened', 'closed'])
+  } finally { h.cleanup() }
+})
+
+test('Scene confirms closing a pending SCE prompt and ignores late responses', async () => {
+  const h = await sceneGeneration()
+  try {
+    h.button('Generate Prompt').click()
+    h.button('×').click()
+    expect(document.querySelector('.qg-cancel-question')?.textContent).toContain('Cancel prompt generation?')
+    h.button('Continue generating').click()
+    expect(h.prompts).toHaveLength(1)
+    h.respond(h.prompts[0]!, { prompt: 'A new draft', negativePrompt: '' })
+    await Bun.sleep(5)
+    expect(h.editor.value).toBe('A new draft')
+    h.button('Generate Prompt').click()
+    h.button('Cancel').click()
+    expect(h.statuses).toEqual(['opened'])
+    h.button('Cancel generation').click()
+    h.respond(h.prompts[1]!, { prompt: 'Too late', negativePrompt: '' })
+    await Bun.sleep(5)
+    expect(h.editor.value).toBe('A new draft')
+    expect(h.statuses).toEqual(['opened', 'closed'])
+    expect(document.querySelector('article')).toBeNull()
+    expect(h.cancelled).toEqual([])
+  } finally { h.cleanup() }
+})
