@@ -1,3 +1,5 @@
+import type { LivingCastSettings } from './living-cast'
+
 export type MediaKind = 'image' | 'video'
 export type Scalar = string | number | boolean
 export interface Mapping { nodeId: string; fieldName: string; mappedAs: string }
@@ -45,7 +47,7 @@ export function workflows(connection?: Connection): Workflow[] {
 }
 
 export type SceneSelection = Pick<Step, 'connectionId' | 'workflowId' | 'presetId'>
-export interface SceneCatalog { catalog: Catalog; selection: SceneSelection | null; contextMessages?: number; canReadImages: boolean }
+export interface SceneCatalog { catalog: Catalog; livingCast: LivingCastSettings[]; selection: SceneSelection | null; contextMessages?: number; canReadImages: boolean }
 
 export function sceneWorkflow(connection?: Connection, preferredId?: string): Workflow | undefined {
   const list = workflows(connection).filter(w => w.config.field_mappings?.some(m => m.mappedAs === 'positive_prompt'))

@@ -1,3 +1,4 @@
+import { livingCastSettings, type LivingCastSettings } from './living-cast'
 import type { Host } from './host-types'
 import { isPortraitFile, portraitFolder, withoutPortraits, type Step, type SceneSelection, drawerAssetId, portraitInput, type PortraitSettings, buildInput, chatContent, fieldControls, migrateSettings, normalizeSettings, supportsSourceImage, workflows, type Asset, type Catalog, type Job, type LegacySettings, type MediaKind, type OutputTarget, type Result, type Settings } from './model'
 declare const spindle: Host
@@ -220,6 +221,12 @@ async function insertResult(userId: string, job: Job, kind: MediaKind, target: E
     if (insertions.get(key) === pending) insertions.delete(key)
   }
 }
+const livingCastPath = 'scene-living-cast.json'
+async function livingCastPreferences(userId: string): Promise<LivingCastSettings[]> {
+  const saved = await spindle.userStorage.getJson<unknown>(livingCastPath, { userId, fallback: [] })
+  return Array.isArray(saved) ? saved.map(livingCastSettings).filter((s): s is LivingCastSettings => !!s) : []
+}
+
 function sceneCardPath(cardId: unknown) {
   if (typeof cardId !== 'string' || !cardId.trim() || encodeURIComponent(cardId).length > 200) {
     throw new Error('No valid active character card.')
@@ -360,12 +367,30 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
       case 'qg_scene_catalog': {
         if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
         const path = message.cardId ? sceneCardPath(message.cardId) : null
-        const [options, preferences] = await Promise.all([
+        const [options, [preferences, livingCast]] = await Promise.all([
           catalog(userId),
-          path ? withSettings(userId, () => spindle.userStorage.getJson<ScenePreferences | null>(path, { userId, fallback: null })) : null,
+          withSettings(userId, () => Promise.all([
+            path ? spindle.userStorage.getJson<ScenePreferences | null>(path, { userId, fallback: null }) : null,
+            livingCastPreferences(userId),
+          ])),
         ])
         result = { catalog: options, selection: sceneSelection(preferences),
+          livingCast: livingCast.filter(s => options.connections.some(c => c.id === s.connectionId)),
           contextMessages: sceneContextCount(preferences?.contextMessages), canReadImages: spindle.permissions.has('images') }
+        break
+      }
+      case 'qg_scene_living_cast_save': {
+        if (!spindle.permissions.has('image_gen')) throw new Error('Grant QuickGen the Image Generation permission.')
+        const settings = livingCastSettings(message.selection)
+        if (!settings) throw new Error('Invalid Living Cast URL or connection.')
+        await withSettings(userId, async () => {
+          const connection = await spindle.imageGen.getConnection(settings.connectionId, userId)
+          if (connection?.provider !== 'comfyui') throw new Error('Choose an available ComfyUI connection.')
+          const saved = await livingCastPreferences(userId)
+          const others = saved.filter(s => s.connectionId !== settings.connectionId)
+          await spindle.userStorage.setJson(livingCastPath, [settings, ...others], { userId })
+        })
+        result = true
         break
       }
       case 'qg_scene_save': {

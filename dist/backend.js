@@ -1,4 +1,28 @@
-// QuickGen 0.4.3 — generated from src/.
+// QuickGen 0.4.4 — generated from src/.
+
+// src/living-cast.ts
+var loopback = ["localhost", "127.0.0.1", "[::1]"];
+function livingCastOrigin(input) {
+  try {
+    const value = input.trim();
+    if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value))
+      return;
+    const url = new URL(value);
+    const host = url.hostname;
+    const lan = /^\d+\.\d+\.\d+\.\d+$/.test(host) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (loopback.includes(host) || lan)
+      return url.origin;
+  } catch {}
+}
+function livingCastSettings(raw) {
+  const { connectionId, useCustomLivingCastUrl, customLivingCastUrl } = raw ?? {};
+  if (typeof connectionId !== "string" || !connectionId || typeof useCustomLivingCastUrl !== "boolean" || typeof customLivingCastUrl !== "string")
+    return;
+  const origin = livingCastOrigin(customLivingCastUrl);
+  if (!origin && (useCustomLivingCastUrl || customLivingCastUrl))
+    return;
+  return { connectionId, useCustomLivingCastUrl, customLivingCastUrl: origin ?? "" };
+}
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -457,6 +481,11 @@ async function insertResult(userId, job, kind, target = "chat_attachment") {
       insertions.delete(key);
   }
 }
+var livingCastPath = "scene-living-cast.json";
+async function livingCastPreferences(userId) {
+  const saved = await spindle.userStorage.getJson(livingCastPath, { userId, fallback: [] });
+  return Array.isArray(saved) ? saved.map(livingCastSettings).filter((s) => !!s) : [];
+}
 function sceneCardPath(cardId) {
   if (typeof cardId !== "string" || !cardId.trim() || encodeURIComponent(cardId).length > 200) {
     throw new Error("No valid active character card.");
@@ -615,16 +644,37 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
         if (!spindle.permissions.has("image_gen"))
           throw new Error("Grant QuickGen the Image Generation permission.");
         const path = message.cardId ? sceneCardPath(message.cardId) : null;
-        const [options, preferences] = await Promise.all([
+        const [options, [preferences, livingCast]] = await Promise.all([
           catalog(userId),
-          path ? withSettings(userId, () => spindle.userStorage.getJson(path, { userId, fallback: null })) : null
+          withSettings(userId, () => Promise.all([
+            path ? spindle.userStorage.getJson(path, { userId, fallback: null }) : null,
+            livingCastPreferences(userId)
+          ]))
         ]);
         result = {
           catalog: options,
           selection: sceneSelection(preferences),
+          livingCast: livingCast.filter((s) => options.connections.some((c) => c.id === s.connectionId)),
           contextMessages: sceneContextCount(preferences?.contextMessages),
           canReadImages: spindle.permissions.has("images")
         };
+        break;
+      }
+      case "qg_scene_living_cast_save": {
+        if (!spindle.permissions.has("image_gen"))
+          throw new Error("Grant QuickGen the Image Generation permission.");
+        const settings = livingCastSettings(message.selection);
+        if (!settings)
+          throw new Error("Invalid Living Cast URL or connection.");
+        await withSettings(userId, async () => {
+          const connection = await spindle.imageGen.getConnection(settings.connectionId, userId);
+          if (connection?.provider !== "comfyui")
+            throw new Error("Choose an available ComfyUI connection.");
+          const saved = await livingCastPreferences(userId);
+          const others = saved.filter((s) => s.connectionId !== settings.connectionId);
+          await spindle.userStorage.setJson(livingCastPath, [settings, ...others], { userId });
+        });
+        result = true;
         break;
       }
       case "qg_scene_save": {

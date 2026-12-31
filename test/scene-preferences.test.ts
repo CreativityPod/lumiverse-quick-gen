@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { livingCastOrigin, portraitOrigins } from '../src/living-cast'
 import { sceneDefaults, type Catalog, type Workflow } from '../src/model'
 
 test('Scene resolves saved, active and compatible workflows within the selected connection', () => {
@@ -47,7 +48,9 @@ test('Scene stores only selector IDs and context count per authenticated account
     },
     imageGen: {
       getPromptPresets: async () => ({ activeId: null, activeConnectionId: null, presets: [] }),
-      listConnections: async () => [], cancelNative: async () => true,
+      listConnections: async () => ['home', 'studio'].map(id => ({ id, provider: 'comfyui', metadata: {} })),
+      getConnection: async (id: string) => ['home', 'studio'].includes(id) ? { id, provider: 'comfyui' } : null,
+      cancelNative: async () => true,
     },
     onFrontendMessage(fn: typeof handle) { handle = fn },
     sendToFrontend(msg: any) { replies.set(msg.requestId, msg) },
@@ -83,4 +86,33 @@ test('Scene stores only selector IDs and context count per authenticated account
   expect((await send('qg_scene_catalog', undefined, 'alice', 'bea')).result)
     .toMatchObject({ selection: null, contextMessages: 1 })
   expect([...storage.values()]).toEqual([{ ...selected, contextMessages: 4 }, { contextMessages: 1 }])
+  const custom = { connectionId: 'home', useCustomLivingCastUrl: true, customLivingCastUrl: 'http://127.0.0.1:8999' }
+  const studio = { ...custom, connectionId: 'studio', useCustomLivingCastUrl: false }
+  const save = (selection: unknown) => send('qg_scene_living_cast_save', selection)
+  const [first, second, next] = await Promise.all([save({ ...custom, extra: 'ignored' }), save(studio),
+    send('qg_scene_catalog', undefined, 'alice', 'other-card')])
+  expect(first.ok && second.ok).toBe(true)
+  expect(next.result.livingCast).toEqual([studio, custom])
+  expect((await send('qg_scene_catalog', undefined, 'bob')).result.livingCast).toEqual([])
+  expect((await save({ ...custom, connectionId: 'missing' })).ok).toBe(false)
+  expect((await save({ ...custom, customLivingCastUrl: 'https://localhost:8188/path' })).ok).toBe(false)
+  expect((await send('qg_scene_catalog')).result.livingCast).toEqual([studio, custom])
+})
+
+test('Living Cast lookup prefers the exact origin and keeps scheme, port and LAN host isolated', () => {
+  expect(portraitOrigins('https://127.0.0.1:9123')).toEqual([
+    'https://127.0.0.1:9123', 'https://localhost:9123', 'https://[::1]:9123',
+  ])
+  expect(portraitOrigins('http://[::1]')).toEqual(['http://[::1]', 'http://localhost', 'http://127.0.0.1'])
+  expect(portraitOrigins('http://192.168.1.1:8188')).toEqual(['http://192.168.1.1:8188'])
+  expect(portraitOrigins('http://localhost:8188', {
+    connectionId: 'home', useCustomLivingCastUrl: true, customLivingCastUrl: 'http://127.0.0.1:8000',
+  })).toEqual(['http://127.0.0.1:8000'])
+  expect(livingCastOrigin(' HTTP://LOCALHOST:8188/ ')).toBe('http://localhost:8188')
+  expect(livingCastOrigin('http://[::1]:8199')).toBe('http://[::1]:8199')
+  expect(livingCastOrigin('https://172.16.1.2')).toBe('https://172.16.1.2')
+  for (const url of ['https://localhost:8188/path', 'http://localhost:8188/?token=test', 'https://localhost/#test',
+    'http://user@localhost:8188', 'ftp://127.0.0.1', 'http://10.1.2.3.example.com', 'http://172.32.1.2', 'bad URL']) {
+    expect(livingCastOrigin(url)).toBeUndefined()
+  }
 })

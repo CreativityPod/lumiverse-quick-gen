@@ -702,7 +702,7 @@ test('Scene groups independent references, preserving image choices when charact
     expect(prompts[0].extra).toContain('Reference 1 is for Bea')
     expect(prompts[0].extra).toContain('Reference 2 is for Ada')
     expect(prompts[0].extra).toContain('At dusk')
-    document.querySelector<HTMLInputElement>('.qg-scene-references .qg-check input')!.click()
+    document.querySelector<HTMLInputElement>('.qg-scene-references > .qg-check input')!.click()
     h.button('Generate Prompt').click()
     await Bun.sleep(5)
     expect(prompts[1].extra).toBe('At dusk')
@@ -854,5 +854,102 @@ test('Scene ignores late, wrong-server and unavailable Living Cast portraits', a
     await Bun.sleep(5)
     expect(document.querySelector('.qg-scene-slot')).toBeNull()
     expect(h.calls).toHaveLength(0)
+  } finally { h.cleanup() }
+})
+
+test('Scene resolves loopback aliases and remembers custom Living Cast URLs across cards and connections', async () => {
+  const auto = 'a'.repeat(64) + '.png', custom = 'b'.repeat(64) + '.png'
+  const folder = 'LivingCast/portraits/'
+  const h = await harness(true, [auto, custom])
+  const prefix = 'quick_gen:scene:'
+  const local = 'http://localhost:8188', ip = 'http://127.0.0.1:8188', remote = 'http://192.168.1.12:8189'
+  const assignments = new Map([[ip, auto], [remote, custom]])
+  const origins: string[] = []
+  const settle = () => Bun.sleep(6)
+  const control = () => document.querySelector<HTMLElement>('article .qg-living-cast')
+  const toggle = () => control()!.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  const address = () => control()!.querySelector<HTMLInputElement>('input[type=url]')!
+  const file = () => document.querySelector<HTMLInputElement>('article .qg-load-image input')!
+  const connection = () => document.querySelector<HTMLSelectElement>('article select')!
+  const open = async (chatId: string) => {
+    h.switchChat(chatId, 'card-' + chatId)
+    h.emit(prefix + 'request', { version: 1, requester: 'story_continuity_engine', chatId, requestId: chatId,
+      source: { label: 'Turn 2', swipeId: 0, text: 'Ada', tracked: true, visual: '', characters: [{ id: 'a', name: 'Ada' }] } })
+    await settle()
+  }
+  h.events.set(prefix + 'action', new Set([m => {
+    origins.push(m.origin)
+    const image = assignments.get(m.origin)
+    const data = image ? { image, name: 'Ada', origin: m.origin } : null
+    h.emit(prefix + 'response', { ...m, requester: 'story_continuity_engine', data })
+  }]))
+  try {
+    await open('first')
+    expect(control()).toBeNull()
+    h.edit(h.workflow(), 'browser-only')
+    expect(control()).toBeNull()
+    h.edit(h.workflow(), 'ref')
+    await settle()
+    expect(toggle().checked).toBe(false)
+    expect(address().parentElement!.hidden).toBe(true)
+    expect(origins).toEqual([local, ip])
+    expect(file().value).toBe(folder + auto)
+    toggle().click()
+    await settle()
+    expect(address().parentElement!.hidden).toBe(false)
+    expect(address().value).toBe(local)
+    expect(file().value).toBe('original.png')
+    h.edit(address(), 'http://localhost:8188/bad')
+    expect(address().getAttribute('aria-invalid')).toBe('true')
+    origins.length = 0
+    h.edit(address(), remote + '/')
+    await settle()
+    expect(origins).toEqual([remote])
+    expect(file().value).toBe(folder + custom)
+    expect(address().value).toBe(remote)
+    assignments.set(remote, auto)
+    h.button('Refresh portraits').click()
+    await settle()
+    expect(file().value).toBe(folder + auto)
+    h.edit(file(), 'manual.png')
+    assignments.set(remote, custom)
+    h.button('Refresh portraits').click()
+    await settle()
+    expect(file().value).toBe('manual.png')
+    h.announce()
+    await h.pick('photo')
+    h.button('Refresh portraits').click()
+    await settle()
+    expect(document.querySelector('article .qg-reference-row img')?.getAttribute('src')).toContain('/photo')
+    h.button('Restore Living Cast portrait').click()
+    await settle()
+    expect(file().value).toBe(folder + custom)
+    h.edit(connection(), 'studio')
+    h.edit(h.workflow(), 'ref')
+    await settle()
+    expect(toggle().checked).toBe(false)
+    expect(file().value).toBe(folder + auto)
+    h.button('Cancel').click()
+    await open('second')
+    h.edit(h.workflow(), 'ref')
+    await settle()
+    expect(toggle().checked).toBe(true)
+    expect(address().value).toBe(remote)
+    expect(file().value).toBe(folder + custom)
+    toggle().click()
+    await settle()
+    expect(file().value).toBe(folder + auto)
+    h.button('Cancel').click()
+    assignments.set(local, custom)
+    origins.length = 0
+    await open('third')
+    h.edit(h.workflow(), 'ref')
+    await settle()
+    expect(origins).toEqual([local])
+    expect(toggle().checked).toBe(false)
+    expect(file().value).toBe(folder + custom)
+    toggle().click()
+    expect(address().value).toBe(remote)
+    expect(h.drawer.querySelector('.qg-living-cast')).toBeNull()
   } finally { h.cleanup() }
 })

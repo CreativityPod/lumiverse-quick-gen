@@ -79,6 +79,13 @@ export const styles = `
 .qg-scene-context .qg-select {flex:0 0 5.2em}
 .qg-scene .qg-scene-context select {min-height:32px;padding:6px 28px 6px 10px}
 .qg-scene details.qg-scene-references[open] {display:block}
+.qg-living-cast {margin-bottom:12px}
+.qg-living-address {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.qg-living-address[hidden] {display:none}
+.qg-living-address input {flex:1 1 215px}
+.qg-living-address small {flex-basis:100%;line-height:1.4}
+.qg-living-cast>small:not(:empty) {display:block;margin:6px 0}
+.qg-living-cast input[aria-invalid=true] {border-color:var(--lumiverse-danger,#ef7676)}
 .qg-scene-references>summary {font-size:13px;font-weight:500}
 .qg-scene-slot {border:1px solid var(--qg-border);border-radius:10px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere;background:var(--lumiverse-fill-subtle);font-size:13px}
 .qg-slot-heading {flex-wrap:wrap;justify-content:space-between;margin-bottom:9px}

@@ -1,6 +1,7 @@
 import type { SpindleFrontendContext } from 'lumiverse-spindle-types'
 import { control, el, runOptions, select, workflowFields, workflowSelectors } from './controls'
 import { emptyStep, sceneDefaults, sceneWorkflow, workflows, type Asset, type SceneCatalog } from './model'
+import { livingCastControl } from './living-cast-control'
 import { scenePortraits } from './scene-portraits'
 import { sceneGuidance, sceneReferences } from './scene-references'
 import { inputGallery } from './input-gallery'
@@ -134,6 +135,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     let referencesOpen = true
     const portraits = scenePortraits(step, request, (characterId, origin) =>
       action<Assignment | null>('assignment', { characterId, origin }))
+    const livingControls = new Map<string, ReturnType<typeof livingCastControl>>()
     const subjectsByInput = new Map<string, string>()
     const cast = new Set(source.characters.map(c => c.id))
     let limit = source.tracked ? 3 : 1
@@ -194,7 +196,6 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
     }
     function render() {
       gallery.close()
-      portraits.beginRender()
       form.replaceChildren()
       const { catalog } = data
       const connection = catalog.connections.find(c => c.id === step.connectionId)
@@ -239,6 +240,22 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
       mapped.fields.open = fieldsOpen ?? false
       mapped.fields.ontoggle = () => { if (mapped.fields.isConnected) fieldsOpen = mapped.fields.open }
       const references = sceneReferences(workflow, mapped.imageRows, subjectsByInput, cast)
+      let living
+      if (connection && mapped.imageRows.length && connection.canPreviewInputs !== false) {
+        living = livingControls.get(connection.id)
+        if (!living) {
+          const saved = data.livingCast.find(s => s.connectionId === connection.id)
+          living = livingCastControl(connection, saved, request, () => {
+            portraits.refresh()
+            render()
+          }, () => run('Refreshing portraits…', async () => {
+            await request('qg_saved_portraits', { connectionId: connection.id, workflowId: step.workflowId })
+            if (current()) { portraits.refresh(); render() }
+          }))
+          livingControls.set(connection.id, living)
+        }
+      }
+      portraits.beginRender(living?.origins() ?? [])
       let browser: HTMLButtonElement | undefined
       const hint = el('small')
       if (references.length && connection && workflow) {
@@ -246,6 +263,7 @@ export function sceneDialog(ctx: SpindleFrontendContext, request: Request, uid: 
         section.open = referencesOpen
         section.ontoggle = () => { if (section.isConnected) referencesOpen = section.open }
         section.append(el('summary', 'Reference images · ' + references.length))
+        if (living) section.append(living.root)
         const people = source.characters.filter(c => cast.has(c.id))
         for (const [index, ref] of references.entries()) {
           const card = el('div', '', 'qg-scene-slot')

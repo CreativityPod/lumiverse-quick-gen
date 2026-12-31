@@ -1,6 +1,6 @@
 # Lumiverse QuickGen
 
-**Current version:** 0.4.3
+**Current version:** 0.4.4
 
 QuickGen is a Lumiverse extension for generating images and videos from saved ComfyUI workflows. Choose an ImgGen Main Preset, adjust the workflow settings, and preview the result or add it to a chat.
 
@@ -36,7 +36,11 @@ For workflows with multiple references, choose a character for each input or lea
 
 In the drawer, Portrait and Scene, expose a standard ComfyUI Load Image node's image input as a custom field. Grant QuickGen CORS Proxy access and install ComfyUI-LivingCast on that server. Open **Reference images** in Scene or **Workflow fields** in Portrait and the drawer. Click **Saved Portraits** directly below the Load Image input you want to fill. Select a thumbnail and confirm **Use image**. The preview and **Clear portrait** appear under that same input. Other image fields keep their values. QuickGen verifies the server-relative path before submission. Saved portrait choices are temporary and do not become defaults for other subjects.
 
-Scene automatically loads the selected character’s Living Cast portrait for each eligible input, including the first character when Scene opens. The assignment comes from the current chat in this browser. The ComfyUI address must match the Living Cast server, including the host and port. If the portrait is missing or unavailable, check the workflow input or choose an image manually.
+Scene automatically loads the selected character’s Living Cast portrait for each eligible input, including the first character when Scene opens. The assignment comes from the current chat in this browser. QuickGen first checks the exact address of the selected ComfyUI connection. For local connections, if no assignment is found, it also checks `localhost`, `127.0.0.1` and `[::1]` with the same protocol and port.
+
+If Living Cast uses a different address, enable **Use custom ComfyUI Living Cast URL** under **Reference images**. Enter the URL from SCE Living Cast, then press Enter or leave the field. Use HTTP or HTTPS with a loopback host or private LAN IP, an optional port and no path. QuickGen saves the checkbox and URL per account and ComfyUI connection, across character cards. Unchecking restores automatic lookup and retains the last valid URL.
+
+The custom address identifies the assignment in SCE. QuickGen still previews, verifies and generates on the ComfyUI connection selected at the top of Scene. That server must contain the assigned portrait file. **Refresh portraits** checks the current assignments again and preserves manual choices. If the portrait is missing or unavailable, check the workflow input or choose an image manually.
 
 **Clear portrait** returns to the workflow input and pauses automatic selection for that character on that input. **No character** removes an automatic portrait. **Restore Living Cast portrait** replaces a manual selection or restores a cleared portrait when the character has a valid assignment. These changes apply only to this Scene dialog.
 
@@ -83,6 +87,7 @@ During portrait generation, outside clicks are ignored. Select **×** or **Cance
 
 ## Version history
 
+- **0.4.4** — Scene finds Living Cast assignments across local loopback addresses and supports a custom lookup URL for each ComfyUI connection.
 - **0.4.3** — Scene loads the assigned Living Cast portrait per reference and lets you clear, override or restore it independently.
 - **0.4.2** — Scene groups reference images by workflow input and remembers your connection, workflow, Main Preset and context count per character card on your account. Collapse the selected reply, instructions and prompt editors independently.
 - **0.4.1** — Moved Saved Portraits under each Load Image input in Workflow fields and removed the duplicate label and Target field selector.

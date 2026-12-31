@@ -16,14 +16,21 @@ export function scenePortraits(step: Step, request: Request,
   assignment: (characterId: string, origin: string) => Promise<Assignment | null>) {
   const cleared = new Map<string, string>()
   const lookups = new Map<string, { characterId: string; load: Promise<Portrait | null> }>()
+  let origins: string[] = []
   let automatic: Record<string, string> = {}
   let pending = 0
 
-  async function lookup(connection: Connection, key: string, characterId: string, origin: string) {
+  async function lookup(connection: Connection, key: string, characterId: string, candidates: string[]) {
     const workflowId = step.workflowId
-    const assigned = await assignment(characterId, origin)
-    if (!assigned || assigned.origin !== origin || lookups.get(key)?.characterId !== characterId ||
-        connection.id !== step.connectionId || workflowId !== step.workflowId) return null
+    let assigned: Assignment | null = null
+    for (const origin of candidates) {
+      assigned = await assignment(characterId, origin)
+      if (origins !== candidates || lookups.get(key)?.characterId !== characterId ||
+          connection.id !== step.connectionId || workflowId !== step.workflowId) return null
+      if (assigned && assigned.origin !== origin) return null
+      if (assigned) break
+    }
+    if (!assigned) return null
     const filename = portraitFolder + assigned.image
     if (!isPortraitFile(filename)) throw new Error('Invalid Living Cast portrait.')
     // The preview endpoint checks membership on the destination server. The
@@ -36,7 +43,14 @@ export function scenePortraits(step: Step, request: Request,
   return {
     reset() { cleared.clear(); lookups.clear() },
     refresh() { lookups.clear() },
-    beginRender() { automatic = {}; pending = 0 },
+    beginRender(next: string[]) {
+      if (origins.length !== next.length || next.some((origin, i) => origins[i] !== origin)) {
+        origins = next
+        lookups.clear()
+      }
+      automatic = {}
+      pending = 0
+    },
     get pending() { return pending > 0 },
     selection(): Step { return { ...step, fields: { ...automatic, ...step.fields } } },
     clear(key: string, characterId: string) { cleared.set(key, characterId) },
@@ -46,14 +60,13 @@ export function scenePortraits(step: Step, request: Request,
       // Keep at most one thumbnail per input. Recheck assignments when the
       // character changes, including a return to a previously selected person.
       if (lookups.get(key)?.characterId !== characterId) lookups.delete(key)
-      const origin = connection.portraitOrigin
-      if (!origin || !characterId || connection.canPreviewInputs === false) return
+      if (!origins.length || !characterId || connection.canPreviewInputs === false) return
       const auto = !override && !cleared.has(key) && !Object.hasOwn(step.fields, key)
       const fields = automatic
       if (auto) pending++
       let entry = lookups.get(key)
       if (!entry) {
-        entry = { characterId, load: lookup(connection, key, characterId, origin) }
+        entry = { characterId, load: lookup(connection, key, characterId, origins) }
         lookups.set(key, entry)
       }
       return {

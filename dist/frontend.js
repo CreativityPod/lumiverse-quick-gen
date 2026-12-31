@@ -1,4 +1,4 @@
-// QuickGen 0.4.3 — generated from src/.
+// QuickGen 0.4.4 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -377,16 +377,141 @@ function portraitFiles(step, connection, rows, gallery, request, changed, source
   }
 }
 
+// src/living-cast.ts
+var loopback = ["localhost", "127.0.0.1", "[::1]"];
+function livingCastOrigin(input) {
+  try {
+    const value = input.trim();
+    if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value))
+      return;
+    const url = new URL(value);
+    const host = url.hostname;
+    const lan = /^\d+\.\d+\.\d+\.\d+$/.test(host) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (loopback.includes(host) || lan)
+      return url.origin;
+  } catch {}
+}
+function portraitOrigins(origin, settings) {
+  if (settings?.useCustomLivingCastUrl)
+    return [settings.customLivingCastUrl];
+  if (!origin)
+    return [];
+  const url = new URL(origin);
+  if (!loopback.includes(url.hostname))
+    return [origin];
+  return [origin, ...loopback.filter((host) => host !== url.hostname).map((host) => url.protocol + "//" + host + (url.port ? ":" + url.port : ""))];
+}
+
+// src/living-cast-control.ts
+function livingCastControl(connection, saved, request, redraw, refresh) {
+  const root = el("div", "", "qg-living-cast");
+  const label = el("label", "", "qg-check");
+  const toggle = el("input");
+  toggle.type = "checkbox";
+  toggle.checked = saved?.useCustomLivingCastUrl ?? false;
+  label.append(toggle, document.createTextNode("Use custom ComfyUI Living Cast URL"));
+  const row = el("div", "", "qg-living-address");
+  const input = el("input");
+  input.type = "url";
+  input.placeholder = "http://127.0.0.1:8188";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", "ComfyUI Living Cast URL");
+  const button = el("button", "Refresh portraits", "qg-outline");
+  button.type = "button";
+  row.append(input, button, el("small", "Enter the ComfyUI URL configured in SCE Living Cast."));
+  const status = el("small");
+  status.setAttribute("role", "status");
+  root.append(label, row, status);
+  let settings = saved ?? {
+    connectionId: connection.id,
+    useCustomLivingCastUrl: false,
+    customLivingCastUrl: ""
+  };
+  function display() {
+    row.hidden = input.disabled = !toggle.checked;
+    input.value = settings.customLivingCastUrl;
+    input.setCustomValidity("");
+    input.removeAttribute("aria-invalid");
+  }
+  display();
+  let revision = 0;
+  function commit() {
+    const url = toggle.checked ? livingCastOrigin(input.value) : settings.customLivingCastUrl;
+    if (toggle.checked && !url) {
+      const reason = "Enter an HTTP or HTTPS address for localhost or a private LAN IP, with no path.";
+      input.setCustomValidity(reason);
+      input.setAttribute("aria-invalid", "true");
+      status.textContent = reason;
+      return false;
+    }
+    const changed = settings.useCustomLivingCastUrl !== toggle.checked || settings.customLivingCastUrl !== url;
+    settings = { ...settings, useCustomLivingCastUrl: toggle.checked, customLivingCastUrl: url ?? "" };
+    display();
+    if (!changed)
+      return true;
+    const id = ++revision;
+    status.textContent = "Saving…";
+    request("qg_scene_living_cast_save", { selection: settings }).then(() => {
+      if (revision === id)
+        status.textContent = "";
+    }).catch(() => {
+      if (revision === id)
+        status.textContent = "Could not save this setting. It applies only to this dialog.";
+    });
+    redraw();
+    return true;
+  }
+  toggle.onchange = () => {
+    display();
+    if (toggle.checked && !input.value)
+      input.value = livingCastOrigin(connection.portraitOrigin ?? "") ?? "";
+    commit();
+    if (toggle.checked) {
+      input.focus();
+      input.select();
+    }
+  };
+  input.oninput = () => {
+    input.setCustomValidity("");
+    input.removeAttribute("aria-invalid");
+    status.textContent = "";
+  };
+  input.onchange = commit;
+  input.onkeydown = (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (commit())
+        input.blur();
+    }
+  };
+  button.onclick = () => {
+    if (commit())
+      refresh();
+  };
+  return { root, origins: () => portraitOrigins(connection.portraitOrigin, settings) };
+}
+
 // src/scene-portraits.ts
 function scenePortraits(step, request, assignment) {
   const cleared = new Map;
   const lookups = new Map;
+  let origins = [];
   let automatic = {};
   let pending = 0;
-  async function lookup(connection, key, characterId, origin) {
+  async function lookup(connection, key, characterId, candidates) {
     const workflowId = step.workflowId;
-    const assigned = await assignment(characterId, origin);
-    if (!assigned || assigned.origin !== origin || lookups.get(key)?.characterId !== characterId || connection.id !== step.connectionId || workflowId !== step.workflowId)
+    let assigned = null;
+    for (const origin of candidates) {
+      assigned = await assignment(characterId, origin);
+      if (origins !== candidates || lookups.get(key)?.characterId !== characterId || connection.id !== step.connectionId || workflowId !== step.workflowId)
+        return null;
+      if (assigned && assigned.origin !== origin)
+        return null;
+      if (assigned)
+        break;
+    }
+    if (!assigned)
       return null;
     const filename = portraitFolder + assigned.image;
     if (!isPortraitFile(filename))
@@ -402,7 +527,11 @@ function scenePortraits(step, request, assignment) {
     refresh() {
       lookups.clear();
     },
-    beginRender() {
+    beginRender(next) {
+      if (origins.length !== next.length || next.some((origin, i) => origins[i] !== origin)) {
+        origins = next;
+        lookups.clear();
+      }
       automatic = {};
       pending = 0;
     },
@@ -420,8 +549,7 @@ function scenePortraits(step, request, assignment) {
         cleared.delete(key);
       if (lookups.get(key)?.characterId !== characterId)
         lookups.delete(key);
-      const origin = connection.portraitOrigin;
-      if (!origin || !characterId || connection.canPreviewInputs === false)
+      if (!origins.length || !characterId || connection.canPreviewInputs === false)
         return;
       const auto = !override && !cleared.has(key) && !Object.hasOwn(step.fields, key);
       const fields = automatic;
@@ -429,7 +557,7 @@ function scenePortraits(step, request, assignment) {
         pending++;
       let entry = lookups.get(key);
       if (!entry) {
-        entry = { characterId, load: lookup(connection, key, characterId, origin) };
+        entry = { characterId, load: lookup(connection, key, characterId, origins) };
         lookups.set(key, entry);
       }
       return {
@@ -926,6 +1054,7 @@ function sceneDialog(ctx, request, uid) {
     let fieldsOpen;
     let referencesOpen = true;
     const portraits = scenePortraits(step, request, (characterId, origin) => action("assignment", { characterId, origin }));
+    const livingControls = new Map;
     const subjectsByInput = new Map;
     const cast = new Set(source.characters.map((c) => c.id));
     let limit = source.tracked ? 3 : 1;
@@ -1003,7 +1132,6 @@ function sceneDialog(ctx, request, uid) {
     }
     function render() {
       gallery.close();
-      portraits.beginRender();
       form.replaceChildren();
       const { catalog } = data;
       const connection = catalog.connections.find((c) => c.id === step.connectionId);
@@ -1065,6 +1193,25 @@ function sceneDialog(ctx, request, uid) {
           fieldsOpen = mapped.fields.open;
       };
       const references = sceneReferences(workflow, mapped.imageRows, subjectsByInput, cast);
+      let living;
+      if (connection && mapped.imageRows.length && connection.canPreviewInputs !== false) {
+        living = livingControls.get(connection.id);
+        if (!living) {
+          const saved = data.livingCast.find((s) => s.connectionId === connection.id);
+          living = livingCastControl(connection, saved, request, () => {
+            portraits.refresh();
+            render();
+          }, () => run("Refreshing portraits…", async () => {
+            await request("qg_saved_portraits", { connectionId: connection.id, workflowId: step.workflowId });
+            if (current()) {
+              portraits.refresh();
+              render();
+            }
+          }));
+          livingControls.set(connection.id, living);
+        }
+      }
+      portraits.beginRender(living?.origins() ?? []);
       let browser;
       const hint = el("small");
       if (references.length && connection && workflow) {
@@ -1075,6 +1222,8 @@ function sceneDialog(ctx, request, uid) {
             referencesOpen = section.open;
         };
         section.append(el("summary", "Reference images · " + references.length));
+        if (living)
+          section.append(living.root);
         const people = source.characters.filter((c) => cast.has(c.id));
         for (const [index, ref] of references.entries()) {
           const card = el("div", "", "qg-scene-slot");
@@ -1850,6 +1999,13 @@ var styles = `
 .qg-scene-context .qg-select {flex:0 0 5.2em}
 .qg-scene .qg-scene-context select {min-height:32px;padding:6px 28px 6px 10px}
 .qg-scene details.qg-scene-references[open] {display:block}
+.qg-living-cast {margin-bottom:12px}
+.qg-living-address {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.qg-living-address[hidden] {display:none}
+.qg-living-address input {flex:1 1 215px}
+.qg-living-address small {flex-basis:100%;line-height:1.4}
+.qg-living-cast>small:not(:empty) {display:block;margin:6px 0}
+.qg-living-cast input[aria-invalid=true] {border-color:var(--lumiverse-danger,#ef7676)}
 .qg-scene-references>summary {font-size:13px;font-weight:500}
 .qg-scene-slot {border:1px solid var(--qg-border);border-radius:10px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere;background:var(--lumiverse-fill-subtle);font-size:13px}
 .qg-slot-heading {flex-wrap:wrap;justify-content:space-between;margin-bottom:9px}
