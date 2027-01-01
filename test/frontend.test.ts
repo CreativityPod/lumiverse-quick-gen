@@ -120,7 +120,7 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
   expect(root.querySelectorAll('.qg-step')).toHaveLength(1)
   const buttons = [...root.querySelectorAll('button')]
   expect(buttons.map((button) => button.textContent)).toEqual([
-    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['', 'Refresh ComfyUI images'] : []), 'Generate video',
+    'Refresh', ...(initial ? ['Image Browser'] : []), ...(dropdown && custom ? ['', 'Saved Portraits', 'Refresh ComfyUI images'] : []), 'Generate video',
   ])
   const imageLabels = [...root.querySelectorAll('label')].filter((label) => label.textContent?.startsWith('image ·'))
   expect(imageLabels).toHaveLength(custom ? 1 : 0)
@@ -132,6 +132,10 @@ test.each([{ dropdown: true, initial: true, custom: true }, { dropdown: false, i
     loadImage.dispatchEvent(new dom.window.Event('change'))
   }
   if (dropdown && custom) {
+    const group = imageLabels[0].closest('.qg-image-field')!
+    expect(group.closest('details')!.querySelector('summary')!.textContent).toContain('Workflow fields')
+    expect(group.querySelector('.qg-load-image')!.nextElementSibling?.querySelector('button')?.textContent).toBe('Saved Portraits')
+    expect(root.textContent!.split('image · LoadImage (2)')).toHaveLength(2)
     buttons.find((button) => button.textContent === 'Refresh ComfyUI images')!.click()
     await Bun.sleep(1)
     const refreshed = [...root.querySelectorAll('label')].find((label) => label.textContent?.startsWith('image ·'))!.querySelector('select')!

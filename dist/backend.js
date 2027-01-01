@@ -1,4 +1,28 @@
-// QuickGen 0.3.1 — generated from src/.
+// QuickGen 0.4.4 — generated from src/.
+
+// src/living-cast.ts
+var loopback = ["localhost", "127.0.0.1", "[::1]"];
+function livingCastOrigin(input) {
+  try {
+    const value = input.trim();
+    if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value))
+      return;
+    const url = new URL(value);
+    const host = url.hostname;
+    const lan = /^\d+\.\d+\.\d+\.\d+$/.test(host) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (loopback.includes(host) || lan)
+      return url.origin;
+  } catch {}
+}
+function livingCastSettings(raw) {
+  const { connectionId, useCustomLivingCastUrl, customLivingCastUrl } = raw ?? {};
+  if (typeof connectionId !== "string" || !connectionId || typeof useCustomLivingCastUrl !== "boolean" || typeof customLivingCastUrl !== "string")
+    return;
+  const origin = livingCastOrigin(customLivingCastUrl);
+  if (!origin && (useCustomLivingCastUrl || customLivingCastUrl))
+    return;
+  return { connectionId, useCustomLivingCastUrl, customLivingCastUrl: origin ?? "" };
+}
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -74,6 +98,11 @@ function normalizeRecipe(raw) {
   };
   return { id: r.id, name: r.name.trim().slice(0, 100), image: normalizeStep(r.image, "image"), video: normalizeStep(r.video, "video") };
 }
+var portraitFolder = "LivingCast/portraits/";
+var isPortraitFile = (value) => typeof value === "string" && /^LivingCast\/portraits\/[a-f0-9]{64}(?: \(\d+\))?\.(?:png|jpe?g|webp)$/.test(value);
+function withoutPortraits(step) {
+  return { ...step, fields: Object.fromEntries(Object.entries(step.fields).filter(([, v]) => !isPortraitFile(v))) };
+}
 function buildInput(step, kind, catalog, context) {
   const connection = catalog.connections.find((c) => c.id === step.connectionId);
   if (!connection || connection.provider !== "comfyui")
@@ -102,9 +131,12 @@ function buildInput(step, kind, catalog, context) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
     if (typeof value !== typeof field.value || typeof value === "number" && !Number.isFinite(value))
       throw new Error(`Invalid value for ${field.label}.`);
-    if (field.inputImage && connection.inputImages !== undefined && !field.options.length)
+    const portrait = field.inputImage && String(value).startsWith(portraitFolder);
+    if (portrait && !connection.verifiedPortraits?.includes(String(value)))
+      throw new Error("Portrait unavailable. Refresh Saved Portraits and choose another image.");
+    if (!portrait && field.inputImage && connection.inputImages !== undefined && !field.options.length)
       throw new Error("ComfyUI has no input images. Add an image and refresh the list.");
-    if (field.options.length && !field.options.includes(String(value)))
+    if (!portrait && field.options.length && !field.options.includes(String(value)))
       throw new Error(`Choose an available value for ${field.label}.`);
     if (field.semantic === "custom")
       patch.custom[field.key] = value;
@@ -161,13 +193,15 @@ function migrateSettings(legacy) {
   const kind = recipe?.video.workflowId ? "video" : recipe?.image.workflowId ? "image" : "video";
   return normalizeSettings({ kind, step: recipe?.[kind] ?? emptyStep(kind) });
 }
-function portraitInput(raw, catalog, chatId, jobId) {
+function hasLiveMacro(text) {
+  return /\{\{|<(?:user|char|bot)>/i.test(text);
+}
+function portraitInput(raw, catalog, chatId, jobId, scene = false) {
   const { step } = normalizeSettings({ kind: "image", step: raw });
   const composition = raw?.composition;
   if (typeof composition !== "string" || !step.prompt.trim())
-    throw new Error("Enter a positive prompt for this portrait.");
-  if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join(`
-`))) {
+    throw new Error(scene ? "Enter a positive scene prompt." : "Enter a positive prompt for this portrait.");
+  if (!scene && [step.prompt, composition, step.negativePrompt].some(hasLiveMacro)) {
     throw new Error("Replace macros with plain text before generating a portrait.");
   }
   const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step;
@@ -272,6 +306,11 @@ async function catalog(userId) {
   const comfyConnections = connections.filter((connection) => connection.provider === "comfyui");
   return { ...presets, connections: await Promise.all(comfyConnections.map(async ({ id, name, provider, metadata, api_url }) => {
     const connection = { id, name, provider, metadata };
+    try {
+      const url = new URL(api_url || "http://localhost:8188");
+      if (url.pathname === "/")
+        connection.portraitOrigin = url.origin;
+    } catch {}
     if (!spindle.permissions.has("cors_proxy"))
       return { ...connection, canPreviewInputs: false };
     const cached = await spindle.userStorage.getJson(inputImagesPath(id), { userId, fallback: null });
@@ -294,12 +333,36 @@ async function inputWorkflow(userId, connectionId, workflowId) {
   const baseUrl = (connection.api_url || "http://localhost:8188").replace(/\/+$/, "");
   return { baseUrl, connection, workflow };
 }
+var portraitLists = new Map;
+async function listPortraits(userId, baseUrl, preview = false) {
+  const cached = portraitLists.get(userId);
+  if (preview && cached?.baseUrl === baseUrl && cached.expires > Date.now())
+    return cached.files;
+  const response = await spindle.cors(baseUrl + "/api/livingcast/portraits", { headers: { "Cache-Control": "no-cache" } });
+  if (response.status !== 200)
+    throw new Error("Saved Portraits unavailable. Check ComfyUI-LivingCast on this server.");
+  const names = JSON.parse(response.body)?.portraits;
+  if (!Array.isArray(names) || !names.every((name) => typeof name === "string" && isPortraitFile(portraitFolder + name))) {
+    throw new Error("ComfyUI returned an invalid portrait list.");
+  }
+  const files = names.map((name) => portraitFolder + name);
+  portraitLists.set(userId, { baseUrl, files, expires: Date.now() + 30000 });
+  return files;
+}
+async function verifyPortraits(userId, catalog, step) {
+  const connection = catalog.connections.find((c) => c.id === step.connectionId);
+  const workflow = workflows(connection).find((w) => w.id === step.workflowId);
+  if (!connection || !fieldControls(workflow).some((f) => f.inputImage && !(f.semantic === "init_image" && step.source !== "none") && String(step.fields[f.key] ?? f.value).startsWith(portraitFolder)))
+    return;
+  const { baseUrl } = await inputWorkflow(userId, step.connectionId, step.workflowId);
+  connection.verifiedPortraits = await listPortraits(userId, baseUrl);
+}
 async function previewInputImage(userId, connectionId, workflowId, key, file) {
   const { baseUrl, connection, workflow } = await inputWorkflow(userId, connectionId, workflowId);
   const cached = await spindle.userStorage.getJson(inputImagesPath(connection.id), { userId, fallback: null });
   const files = cached && cached.apiUrl === connection.api_url ? cached.files : undefined;
   const field = fieldControls(workflow, files).find((entry) => entry.inputImage && entry.key === key);
-  if (typeof file !== "string" || !field?.options.includes(file))
+  if (!field || typeof file !== "string" || (file.startsWith(portraitFolder) ? !isPortraitFile(file) || !(await listPortraits(userId, baseUrl, true)).includes(file) : !field.options.includes(file)))
     throw new Error("Refresh ComfyUI images to update this list.");
   const parts = file.replaceAll("\\", "/").split("/");
   if (parts.some((part) => !part || part === "." || part === ".." || /[:\x00-\x1f]/.test(part)) || /\[(?:input|output|temp)\]$/i.test(file))
@@ -420,10 +483,31 @@ async function insertResult(userId, job, kind, target = "chat_attachment") {
       insertions.delete(key);
   }
 }
+var livingCastPath = "scene-living-cast.json";
+async function livingCastPreferences(userId) {
+  const saved = await spindle.userStorage.getJson(livingCastPath, { userId, fallback: [] });
+  return Array.isArray(saved) ? saved.map(livingCastSettings).filter((s) => !!s) : [];
+}
+function sceneCardPath(cardId) {
+  if (typeof cardId !== "string" || !cardId.trim() || encodeURIComponent(cardId).length > 200) {
+    throw new Error("No valid active character card.");
+  }
+  return "scene-card-" + encodeURIComponent(cardId) + ".json";
+}
+function sceneContextCount(input) {
+  return typeof input === "number" && Number.isInteger(input) && input >= 1 && input <= 10 ? input : undefined;
+}
+function sceneSelection(input) {
+  const { connectionId, workflowId, presetId } = input ?? {};
+  if (typeof connectionId !== "string" || !connectionId || typeof workflowId !== "string" || !workflowId || typeof presetId !== "string")
+    return null;
+  return { connectionId, workflowId, presetId };
+}
 async function portraitPreferences(userId) {
   return spindle.userStorage.getJson(portraitPath, { userId, fallback: [] });
 }
-async function generatePortrait(userId, raw, chatId, jobId) {
+var sceneResults = new Map;
+async function generateReview(userId, raw, chatId, jobId, scene) {
   if (!spindle.permissions.has("image_gen"))
     throw new Error("Grant QuickGen the Image Generation permission.");
   if (typeof chatId !== "string" || !chatId || typeof jobId !== "string" || !jobId || jobId.length > 128) {
@@ -437,14 +521,17 @@ async function generatePortrait(userId, raw, chatId, jobId) {
   portraitJobs.set(userId, job);
   try {
     const options = await catalog(userId);
-    const { input, preferences } = portraitInput(raw, options, chatId, jobId);
+    await verifyPortraits(userId, options, normalizeSettings({ kind: "image", step: raw }).step);
+    const { input, preferences } = portraitInput(raw, options, chatId, jobId, scene);
     if (input.source_image_id)
       await sourceImage(input.source_image_id, userId);
-    const saved = await portraitPreferences(userId);
-    const others = saved.filter((entry) => entry.connectionId !== preferences.connectionId || entry.workflowId !== preferences.workflowId);
-    if (job.cancelled)
-      throw new Error("Generation cancelled.");
-    await spindle.userStorage.setJson(portraitPath, [preferences, ...others], { userId });
+    if (!scene) {
+      const saved = await portraitPreferences(userId);
+      const others = saved.filter((entry) => entry.connectionId !== preferences.connectionId || entry.workflowId !== preferences.workflowId);
+      if (job.cancelled)
+        throw new Error("Generation cancelled.");
+      await spindle.userStorage.setJson(portraitPath, [withoutPortraits(preferences), ...others], { userId });
+    }
     if (job.cancelled)
       throw new Error("Generation cancelled.");
     const result = await spindle.imageGen.generateNative({ ...input, userId });
@@ -453,6 +540,24 @@ async function generatePortrait(userId, raw, chatId, jobId) {
     if (!result.generated || !result.imageId || result.mediaType && result.mediaType !== "image") {
       throw new Error(result.reason || "The workflow returned no saved image. Check the final output node.");
     }
+    if (scene)
+      sceneResults.set(userId, {
+        id: jobId,
+        chatId,
+        recipeName: "Scene",
+        mode: "image",
+        phase: "image",
+        status: "complete",
+        startedAt: Date.now(),
+        image: {
+          imageId: result.imageId,
+          mediaType: "image",
+          mimeType: result.mimeType || "image/png",
+          mediaUrl: "/api/v1/images/" + result.imageId,
+          prompt: input.prompt,
+          chatId
+        }
+      });
     return { imageId: result.imageId };
   } finally {
     portraitJobs.delete(userId);
@@ -490,6 +595,7 @@ async function start(userId, raw, chatId) {
     const connection = options.connections.find((entry) => entry.id === step.connectionId);
     const workflow = workflows(connection).find((entry) => entry.id === step.workflowId);
     const selectedSource = !supportsSourceImage(workflow) ? undefined : step.source === "last" ? previous?.image?.imageId : step.source === "none" ? undefined : step.source;
+    await verifyPortraits(userId, options, step);
     const input = buildInput(step, kind, options, { chatId, jobId: drawerAssetId(job), sourceImageId: selectedSource });
     job.recipeName = connection?.name ?? "QuickGen";
     await spindle.userStorage.setJson(LAST_PATH, job, { userId });
@@ -536,15 +642,88 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
   try {
     let result;
     switch (message.type) {
+      case "qg_scene_catalog": {
+        if (!spindle.permissions.has("image_gen"))
+          throw new Error("Grant QuickGen the Image Generation permission.");
+        const path = message.cardId ? sceneCardPath(message.cardId) : null;
+        const [options, [preferences, livingCast]] = await Promise.all([
+          catalog(userId),
+          withSettings(userId, () => Promise.all([
+            path ? spindle.userStorage.getJson(path, { userId, fallback: null }) : null,
+            livingCastPreferences(userId)
+          ]))
+        ]);
+        result = {
+          catalog: options,
+          selection: sceneSelection(preferences),
+          livingCast: livingCast.filter((s) => options.connections.some((c) => c.id === s.connectionId)),
+          contextMessages: sceneContextCount(preferences?.contextMessages),
+          canReadImages: spindle.permissions.has("images")
+        };
+        break;
+      }
+      case "qg_scene_living_cast_save": {
+        if (!spindle.permissions.has("image_gen"))
+          throw new Error("Grant QuickGen the Image Generation permission.");
+        const settings = livingCastSettings(message.selection);
+        if (!settings)
+          throw new Error("Invalid Living Cast URL or connection.");
+        await withSettings(userId, async () => {
+          const connection = await spindle.imageGen.getConnection(settings.connectionId, userId);
+          if (connection?.provider !== "comfyui")
+            throw new Error("Choose an available ComfyUI connection.");
+          const saved = await livingCastPreferences(userId);
+          const others = saved.filter((s) => s.connectionId !== settings.connectionId);
+          await spindle.userStorage.setJson(livingCastPath, [settings, ...others], { userId });
+        });
+        result = true;
+        break;
+      }
+      case "qg_scene_save": {
+        if (!spindle.permissions.has("image_gen"))
+          throw new Error("Grant QuickGen the Image Generation permission.");
+        const path = sceneCardPath(message.cardId);
+        const selection = sceneSelection(message.selection);
+        const count = sceneContextCount(message.contextMessages);
+        if (message.contextMessages !== undefined && !count)
+          throw new Error("Choose between 1 and 10 context messages.");
+        if (!selection && !count)
+          throw new Error("Choose a connection, workflow and prompt mode first.");
+        await withSettings(userId, async () => {
+          const saved = await spindle.userStorage.getJson(path, { userId, fallback: null });
+          const contextMessages = count ?? sceneContextCount(saved?.contextMessages);
+          await spindle.userStorage.setJson(path, {
+            ...selection ?? sceneSelection(saved),
+            ...contextMessages ? { contextMessages } : {}
+          }, { userId });
+        });
+        result = true;
+        break;
+      }
       case "qg_portrait_catalog": {
         if (!spindle.permissions.has("image_gen"))
           throw new Error("Grant QuickGen the Image Generation permission.");
         result = { catalog: await catalog(userId), preferences: await portraitPreferences(userId), canReadImages: spindle.permissions.has("images") };
         break;
       }
-      case "qg_portrait_generate":
-        result = await generatePortrait(userId, message.selection, message.chatId, message.jobId);
+      case "qg_saved_portraits": {
+        const { baseUrl } = await inputWorkflow(userId, message.connectionId, message.workflowId);
+        result = await listPortraits(userId, baseUrl);
         break;
+      }
+      case "qg_scene_insert": {
+        const job = sceneResults.get(userId);
+        if (!job || job.id !== message.jobId || job.chatId !== message.chatId)
+          throw new Error("Scene preview expired.");
+        await insertResult(userId, job, "image");
+        result = true;
+        break;
+      }
+      case "qg_scene_generate":
+      case "qg_portrait_generate":
+        result = await generateReview(userId, message.selection, message.chatId, message.jobId, message.type === "qg_scene_generate");
+        break;
+      case "qg_scene_cancel":
       case "qg_portrait_cancel": {
         const job = portraitJobs.get(userId);
         if (!job || job.id !== message.jobId) {
@@ -575,7 +754,11 @@ spindle.onFrontendMessage(async (payload, userId, frontendSessionId) => {
       case "qg_save":
         result = await withSettings(userId, async () => {
           const state = normalizeSettings(message.selection);
-          await spindle.userStorage.setJson(STATE_PATH, state, { userId });
+          await spindle.userStorage.setJson(STATE_PATH, {
+            ...state,
+            step: withoutPortraits(state.step),
+            workflowImages: state.workflowImages?.map((entry) => withoutPortraits(entry))
+          }, { userId });
           return state;
         });
         break;

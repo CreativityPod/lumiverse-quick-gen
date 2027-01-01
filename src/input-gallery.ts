@@ -8,13 +8,14 @@ type Request = <T>(type: string, payload?: Record<string, unknown>) => Promise<T
 export function inputGallery(ctx: SpindleFrontendContext, request: Request, failed: (error: unknown) => void) {
   let active: ReturnType<typeof ctx.ui.showModal> | undefined
 
-  function open(step: Step, field: FieldControl, select: HTMLSelectElement, trigger: HTMLButtonElement, apply: (file: string) => void) {
-    if (active || select.disabled || !field.options.length) return
-    try { active = ctx.ui.showModal({ title: 'ComfyUI input images', width: 760, maxHeight: 830 }) }
+  function open(step: Step, field: FieldControl, select: HTMLSelectElement | undefined, trigger: HTMLButtonElement, apply: (file: string) => void) {
+    if (active || select?.disabled || !field.options.length) return
+    try { active = ctx.ui.showModal({ title: select ? 'ComfyUI input images' : 'Saved Portraits · newest first', width: 760, maxHeight: 830 }) }
     catch (error) { failed(error); return }
     const modal = active
     const filenames = field.options
-    let chosen = filenames.includes(select.value) ? select.value : ''
+    const initial = select?.value ?? String(step.fields[field.key] ?? '')
+    let chosen = filenames.includes(initial) ? initial : ''
     let page = Math.max(0, Math.floor(filenames.indexOf(chosen) / pageSize))
     const root = el('div', '', 'qg qg-gallery')
     const search = el('input')
@@ -46,9 +47,9 @@ export function inputGallery(ctx: SpindleFrontendContext, request: Request, fail
       if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); modal.dismiss() }
     }
     use.onclick = () => {
-      if (active !== modal || !chosen || !select.isConnected || select.disabled) return
+      if (active !== modal || !chosen || !(select ?? trigger).isConnected || select?.disabled) return
       modal.dismiss()
-      select.value = chosen
+      if (select) select.value = chosen
       apply(chosen)
     }
 

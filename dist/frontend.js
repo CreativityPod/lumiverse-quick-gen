@@ -1,4 +1,4 @@
-// QuickGen 0.3.1 — generated from src/.
+// QuickGen 0.4.4 — generated from src/.
 
 // src/model.ts
 var drawerAssetId = (job) => job.id + ":" + job.phase;
@@ -20,6 +20,23 @@ function workflows(connection) {
     return entries.filter((entry) => !!entry?.id && !!entry?.config?.workflow_api_json);
   const config = connection?.metadata.comfyui;
   return config?.workflow_api_json ? [{ id: "__legacy__", name: "Imported workflow", config }] : [];
+}
+function sceneWorkflow(connection, preferredId) {
+  const list = workflows(connection).filter((w) => w.config.field_mappings?.some((m) => m.mappedAs === "positive_prompt"));
+  return list.find((w) => w.id === preferredId) ?? list.find((w) => w.id === connection?.metadata.comfyui_active_workflow_id) ?? list[0];
+}
+function sceneDefaults(catalog, saved) {
+  const { connections, presets } = catalog;
+  const preferred = connections.find((c) => c.id === saved?.connectionId);
+  const active = connections.find((c) => c.id === catalog.activeConnectionId);
+  const connection = [preferred, active, ...connections].find((c) => sceneWorkflow(c)) ?? active ?? connections[0];
+  const workflow = sceneWorkflow(connection, connection === preferred ? saved?.workflowId : undefined);
+  const preset = presets.find((p) => p.id === saved?.presetId) ?? presets.find((p) => p.id === catalog.activeId) ?? presets[0];
+  return {
+    connectionId: connection?.id ?? "",
+    workflowId: workflow?.id ?? "",
+    presetId: saved?.presetId === "" ? "" : preset?.id ?? ""
+  };
 }
 function supportsSourceImage(workflow) {
   return workflow?.config.field_mappings.some((mapping) => {
@@ -62,9 +79,17 @@ function inputImageValues(workflow, fields) {
   }
   return files;
 }
+var portraitFolder = "LivingCast/portraits/";
+var isPortraitFile = (value) => typeof value === "string" && /^LivingCast\/portraits\/[a-f0-9]{64}(?: \(\d+\))?\.(?:png|jpe?g|webp)$/.test(value);
+function withoutPortraits(step) {
+  return { ...step, fields: Object.fromEntries(Object.entries(step.fields).filter(([, v]) => !isPortraitFile(v))) };
+}
 var portraitComposition = "Solo upper-body portrait, facing the camera, relaxed neutral expression, centered at eye level. Full head and shoulders in frame with room around the face, soft even lighting, plain background.";
 var portraitReferencePrompt = "Create a portrait of the same person shown in the reference image. Preserve their identity, facial structure, facial features, eye color, skin tone, hairstyle, hair color, and distinctive characteristics. Maintain a faithful resemblance to the reference image.";
 var portraitNegative = "multiple people, cropped head, obstructed face, text, watermark";
+function hasLiveMacro(text) {
+  return /\{\{|<(?:user|char|bot)>/i.test(text);
+}
 
 // src/controls.ts
 var el = (tag, text = "", className = "") => {
@@ -114,15 +139,20 @@ function workflowSelectors(panel, step, catalog, changeWorkflow) {
   panel.append(control("ComfyUI connection", select([{ value: "", label: "Choose a connection" }, ...connections.map((c) => ({ value: c.id, label: c.name }))], step.connectionId, (value) => changeWorkflow(value, ""))));
   panel.append(control("Workflow", select([{ value: "", label: "Choose a saved workflow" }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))));
 }
-function workflowFields(step, connection, workflow, changed, gallery) {
+function workflowFields(step, connection, workflow, changed, gallery, separateImages = false) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => step.bypassLoras || !field.semantic.startsWith("lora_"));
+  const imageRows = [];
   const fields = el("details");
   fields.open = true;
-  fields.append(el("summary", `Workflow fields · ${controls.length}`));
-  if (!controls.length)
+  const count = separateImages ? controls.filter((field) => !field.inputImage).length : controls.length;
+  fields.append(el("summary", `Workflow fields · ${count}`));
+  if (!count)
     fields.append(el("small", "Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here."));
   for (const field of controls) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key] : field.value;
+    if (field.inputImage && (connection?.inputImages !== undefined || field.options.length) && isPortraitFile(value) && !field.options.includes(value)) {
+      field.options = [value, ...field.options];
+    }
     const update = (value) => {
       step.fields[field.key] = value;
       changed(field.imageChoice);
@@ -154,9 +184,15 @@ function workflowFields(step, connection, workflow, changed, gallery) {
     if (field.semantic === "init_image" && step.source !== "none")
       (node.querySelector("select") ?? node).disabled = true;
     const label = control(field.label, node);
+    if (!field.inputImage) {
+      fields.append(label);
+      continue;
+    }
+    const group = el("div", "", "qg-image-field");
+    const row = el("div", "", "qg-load-image");
+    row.append(label);
     const dropdown = node.querySelector("select");
-    if (field.inputImage && dropdown) {
-      const row = el("div", "", "qg-load-image");
+    if (dropdown) {
       const button = el("button", "", "qg-preview-button");
       button.type = "button";
       button.title = connection?.canPreviewInputs === false ? "Grant QuickGen the CORS Proxy permission to preview ComfyUI images" : dropdown.disabled ? "A source image overrides this input" : !field.options.length ? "No input images to preview" : "Preview ComfyUI input images";
@@ -171,12 +207,14 @@ function workflowFields(step, connection, workflow, changed, gallery) {
       svg.append(path);
       button.append(svg);
       button.onclick = () => gallery.open(step, field, dropdown, button, update);
-      row.append(label, button);
-      fields.append(row);
-    } else
-      fields.append(label);
+      row.append(button);
+    }
+    group.append(row);
+    if (!separateImages)
+      fields.append(group);
+    imageRows.push({ field, group });
   }
-  return { fields, controls };
+  return { fields, imageRows, count };
 }
 function runOptions(advanced, step, kind, workflow, changed) {
   const nodes = Object.entries(workflow?.config.workflow_api_json ?? {}).filter(([, node]) => /save|combine|preview|output/i.test(node.class_type));
@@ -197,22 +235,413 @@ function runOptions(advanced, step, kind, workflow, changed) {
   advanced.append(control("Generation timeout · seconds", timeout));
 }
 
+// src/portrait-files.ts
+function portraitFiles(step, connection, rows, gallery, request, changed, source) {
+  if (connection.canPreviewInputs === false)
+    return;
+  const ids = { connectionId: connection.id, workflowId: step.workflowId };
+  const previews = new Map;
+  for (const { field, group } of rows) {
+    let apply = function(file) {
+      if (!group.isConnected)
+        return;
+      if (override)
+        step.source = "none";
+      if (file)
+        step.fields[field.key] = file;
+      else
+        delete step.fields[field.key];
+      changed();
+    }, button = function(label, fn) {
+      const b = el("button", label, "qg-outline");
+      b.type = "button";
+      b.setAttribute("aria-label", label + " for " + field.label);
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await fn();
+        } catch (error) {
+          hint.textContent = error instanceof Error ? error.message : String(error);
+        } finally {
+          b.disabled = false;
+        }
+      };
+      buttons.append(b);
+      return b;
+    }, clearButton = function() {
+      button("Clear portrait", () => apply(""));
+    }, preview = function(filename, title, use) {
+      const img = el("img");
+      img.alt = title;
+      section.prepend(img);
+      info.prepend(el("strong", title));
+      if (use)
+        use.disabled = true;
+      if (!previews.has(filename))
+        previews.set(filename, request("qg_preview_input_image", { ...ids, fieldKey: field.key, filename }));
+      previews.get(filename).then((src) => {
+        img.src = src;
+        if (use)
+          use.disabled = false;
+      }).catch(() => {
+        img.remove();
+        hint.textContent = "Portrait unavailable. Choose a saved portrait or refresh ComfyUI.";
+      });
+    }, showCurrent = function() {
+      if (!current)
+        return;
+      clearButton();
+      preview(current, "Selected portrait");
+    };
+    const section = el("div", "", "qg-files");
+    const info = el("div");
+    const buttons = el("div", "", "qg-reference-buttons");
+    const hint = el("small");
+    hint.setAttribute("role", "status");
+    const override = field.semantic === "init_image" && step.source !== "none";
+    const value = step.fields[field.key] ?? field.value;
+    const current = !override && isPortraitFile(value) ? value : "";
+    const browse = button("Saved Portraits", async () => {
+      hint.textContent = "Loading portraits…";
+      const files = await request("qg_saved_portraits", ids);
+      if (!browse.isConnected)
+        return;
+      hint.textContent = files.length ? override ? "Use image replaces the source override." : "" : "No saved portraits on this server.";
+      if (files.length)
+        gallery.open(step, { ...field, options: files }, undefined, browse, apply);
+    });
+    browse.setAttribute("aria-haspopup", "dialog");
+    const scene = source && "load" in source ? source : undefined;
+    if (override)
+      hint.textContent = "Choosing a portrait replaces the source override.";
+    info.append(buttons, hint);
+    section.append(info);
+    group.append(section);
+    if (!scene?.automatic)
+      showCurrent();
+    if (scene) {
+      const input = group.querySelector(".qg-load-image input, .qg-load-image select");
+      const initial = input.value;
+      const status = el("small");
+      status.setAttribute("role", "status");
+      info.append(status);
+      if (scene.automatic)
+        status.textContent = "Checking Living Cast portrait…";
+      scene.load.then((portrait) => {
+        if (!group.isConnected)
+          return;
+        status.textContent = "";
+        if (!portrait) {
+          if (scene.automatic) {
+            showCurrent();
+            status.textContent = "No Living Cast portrait assigned on this server. Using the workflow input.";
+          }
+          scene.accept();
+          return;
+        }
+        if (!scene.automatic || input.value !== initial) {
+          button("Restore Living Cast portrait", scene.restore);
+          scene.accept();
+          return;
+        }
+        const { filename, name, preview: src } = portrait;
+        if (input.tagName === "SELECT" && ![...input.options].some((o) => o.value === filename)) {
+          const option = el("option", filename);
+          option.value = filename;
+          input.prepend(option);
+        }
+        input.value = filename;
+        const image = el("img");
+        image.alt = name + " · Living Cast portrait";
+        image.src = src;
+        section.prepend(image);
+        info.prepend(el("strong", image.alt));
+        clearButton();
+        scene.accept(filename);
+      }).catch(() => {
+        if (!group.isConnected)
+          return;
+        if (scene.automatic)
+          showCurrent();
+        status.textContent = "Living Cast portrait unavailable. Choose a reference manually.";
+        scene.accept();
+      });
+    } else if (!current && source && "origin" in source)
+      Promise.resolve(source).then((assigned) => {
+        if (!assigned || assigned.origin !== connection.portraitOrigin || !group.isConnected)
+          return;
+        const file = portraitFolder + assigned.image;
+        if (!isPortraitFile(file))
+          return;
+        const use = button((override ? "Replace override with " : "Use ") + assigned.name + "’s portrait", () => apply(file));
+        buttons.prepend(use);
+        preview(file, assigned.name + " · current Living Cast portrait", use);
+      });
+  }
+}
+
+// src/living-cast.ts
+var loopback = ["localhost", "127.0.0.1", "[::1]"];
+function livingCastOrigin(input) {
+  try {
+    const value = input.trim();
+    if (!/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(value))
+      return;
+    const url = new URL(value);
+    const host = url.hostname;
+    const lan = /^\d+\.\d+\.\d+\.\d+$/.test(host) && /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+    if (loopback.includes(host) || lan)
+      return url.origin;
+  } catch {}
+}
+function portraitOrigins(origin, settings) {
+  if (settings?.useCustomLivingCastUrl)
+    return [settings.customLivingCastUrl];
+  if (!origin)
+    return [];
+  const url = new URL(origin);
+  if (!loopback.includes(url.hostname))
+    return [origin];
+  return [origin, ...loopback.filter((host) => host !== url.hostname).map((host) => url.protocol + "//" + host + (url.port ? ":" + url.port : ""))];
+}
+
+// src/living-cast-control.ts
+function livingCastControl(connection, saved, request, redraw, refresh) {
+  const root = el("div", "", "qg-living-cast");
+  const label = el("label", "", "qg-check");
+  const toggle = el("input");
+  toggle.type = "checkbox";
+  toggle.checked = saved?.useCustomLivingCastUrl ?? false;
+  label.append(toggle, document.createTextNode("Use custom ComfyUI Living Cast URL"));
+  const row = el("div", "", "qg-living-address");
+  const input = el("input");
+  input.type = "url";
+  input.placeholder = "http://127.0.0.1:8188";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", "ComfyUI Living Cast URL");
+  const button = el("button", "Refresh portraits", "qg-outline");
+  button.type = "button";
+  row.append(input, button, el("small", "Enter the ComfyUI URL configured in SCE Living Cast."));
+  const status = el("small");
+  status.setAttribute("role", "status");
+  root.append(label, row, status);
+  let settings = saved ?? {
+    connectionId: connection.id,
+    useCustomLivingCastUrl: false,
+    customLivingCastUrl: ""
+  };
+  function display() {
+    row.hidden = input.disabled = !toggle.checked;
+    input.value = settings.customLivingCastUrl;
+    input.setCustomValidity("");
+    input.removeAttribute("aria-invalid");
+  }
+  display();
+  let revision = 0;
+  function commit() {
+    const url = toggle.checked ? livingCastOrigin(input.value) : settings.customLivingCastUrl;
+    if (toggle.checked && !url) {
+      const reason = "Enter an HTTP or HTTPS address for localhost or a private LAN IP, with no path.";
+      input.setCustomValidity(reason);
+      input.setAttribute("aria-invalid", "true");
+      status.textContent = reason;
+      return false;
+    }
+    const changed = settings.useCustomLivingCastUrl !== toggle.checked || settings.customLivingCastUrl !== url;
+    settings = { ...settings, useCustomLivingCastUrl: toggle.checked, customLivingCastUrl: url ?? "" };
+    display();
+    if (!changed)
+      return true;
+    const id = ++revision;
+    status.textContent = "Saving…";
+    request("qg_scene_living_cast_save", { selection: settings }).then(() => {
+      if (revision === id)
+        status.textContent = "";
+    }).catch(() => {
+      if (revision === id)
+        status.textContent = "Could not save this setting. It applies only to this dialog.";
+    });
+    redraw();
+    return true;
+  }
+  toggle.onchange = () => {
+    display();
+    if (toggle.checked && !input.value)
+      input.value = livingCastOrigin(connection.portraitOrigin ?? "") ?? "";
+    commit();
+    if (toggle.checked) {
+      input.focus();
+      input.select();
+    }
+  };
+  input.oninput = () => {
+    input.setCustomValidity("");
+    input.removeAttribute("aria-invalid");
+    status.textContent = "";
+  };
+  input.onchange = commit;
+  input.onkeydown = (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (commit())
+        input.blur();
+    }
+  };
+  button.onclick = () => {
+    if (commit())
+      refresh();
+  };
+  return { root, origins: () => portraitOrigins(connection.portraitOrigin, settings) };
+}
+
+// src/scene-portraits.ts
+function scenePortraits(step, request, assignment) {
+  const cleared = new Map;
+  const lookups = new Map;
+  let origins = [];
+  let automatic = {};
+  let pending = 0;
+  async function lookup(connection, key, characterId, candidates) {
+    const workflowId = step.workflowId;
+    let assigned = null;
+    for (const origin of candidates) {
+      assigned = await assignment(characterId, origin);
+      if (origins !== candidates || lookups.get(key)?.characterId !== characterId || connection.id !== step.connectionId || workflowId !== step.workflowId)
+        return null;
+      if (assigned && assigned.origin !== origin)
+        return null;
+      if (assigned)
+        break;
+    }
+    if (!assigned)
+      return null;
+    const filename = portraitFolder + assigned.image;
+    if (!isPortraitFile(filename))
+      throw new Error("Invalid Living Cast portrait.");
+    const preview = await request("qg_preview_input_image", { connectionId: connection.id, workflowId, fieldKey: key, filename }, 1e4);
+    return { filename, name: assigned.name, preview };
+  }
+  return {
+    reset() {
+      cleared.clear();
+      lookups.clear();
+    },
+    refresh() {
+      lookups.clear();
+    },
+    beginRender(next) {
+      if (origins.length !== next.length || next.some((origin, i) => origins[i] !== origin)) {
+        origins = next;
+        lookups.clear();
+      }
+      automatic = {};
+      pending = 0;
+    },
+    get pending() {
+      return pending > 0;
+    },
+    selection() {
+      return { ...step, fields: { ...automatic, ...step.fields } };
+    },
+    clear(key, characterId) {
+      cleared.set(key, characterId);
+    },
+    reference(connection, key, characterId, override, restore, update) {
+      if (cleared.get(key) !== characterId)
+        cleared.delete(key);
+      if (lookups.get(key)?.characterId !== characterId)
+        lookups.delete(key);
+      if (!origins.length || !characterId || connection.canPreviewInputs === false)
+        return;
+      const auto = !override && !cleared.has(key) && !Object.hasOwn(step.fields, key);
+      const fields = automatic;
+      if (auto)
+        pending++;
+      let entry = lookups.get(key);
+      if (!entry) {
+        entry = { characterId, load: lookup(connection, key, characterId, origins) };
+        lookups.set(key, entry);
+      }
+      return {
+        automatic: auto,
+        load: entry.load,
+        accept(filename) {
+          if (!auto || fields !== automatic)
+            return;
+          if (filename)
+            fields[key] = filename;
+          pending--;
+          update();
+        },
+        restore() {
+          if (fields !== automatic)
+            return;
+          cleared.delete(key);
+          delete step.fields[key];
+          restore();
+        }
+      };
+    }
+  };
+}
+
+// src/scene-references.ts
+function sceneReferences(workflow, rows, subjects, cast) {
+  const entries = [];
+  const initial = rows.find((row) => row.field.semantic === "init_image");
+  function add(browser, row) {
+    const key = row?.field.key ?? "init_image";
+    const assigned = subjects.get(key) ?? (entries.length ? "" : [...cast][0] ?? "");
+    const characterId = cast.has(assigned) ? assigned : "";
+    subjects.set(key, characterId);
+    entries.push({ key, row, browser, characterId });
+  }
+  if (supportsSourceImage(workflow))
+    add(true, initial);
+  for (const row of rows)
+    if (row !== initial)
+      add(false, row);
+  return entries;
+}
+function sceneGuidance(entries, step, characters, guide, directions) {
+  const active = entries.flatMap(({ browser, row, characterId }, i) => {
+    const field = row?.field;
+    const file = field && String(step.fields[field.key] ?? field.value).trim();
+    const populated = browser && step.source !== "none" || field && file && (isPortraitFile(file) || !field.options.length || field.options.includes(file));
+    return populated ? [{ number: i + 1, character: characters.find((c) => c.id === characterId) }] : [];
+  });
+  const single = entries.length === 1 && active[0];
+  const guidance = guide && entries.length > 1 && active.some((ref) => ref.character) ? [
+    ...active.map((ref) => "Reference " + ref.number + " is for " + (ref.character?.name ?? "the scene, not a character") + "."),
+    "Preserve each referenced facial identity separately. Follow the scene for clothing, action and surroundings."
+  ].join(" ") : "";
+  return {
+    hasReference: !!active.length,
+    referenceCharacterId: single ? single.character?.id : undefined,
+    guideReference: guide && !!single && (!!single.character || !characters.length),
+    extra: [guidance, directions].filter(Boolean).join(`
+`)
+  };
+}
+
 // src/input-gallery.ts
 var pageSize = 12;
 function inputGallery(ctx, request, failed) {
   let active;
   function open(step, field, select, trigger, apply) {
-    if (active || select.disabled || !field.options.length)
+    if (active || select?.disabled || !field.options.length)
       return;
     try {
-      active = ctx.ui.showModal({ title: "ComfyUI input images", width: 760, maxHeight: 830 });
+      active = ctx.ui.showModal({ title: select ? "ComfyUI input images" : "Saved Portraits · newest first", width: 760, maxHeight: 830 });
     } catch (error) {
       failed(error);
       return;
     }
     const modal = active;
     const filenames = field.options;
-    let chosen = filenames.includes(select.value) ? select.value : "";
+    const initial = select?.value ?? String(step.fields[field.key] ?? "");
+    let chosen = filenames.includes(initial) ? initial : "";
     let page = Math.max(0, Math.floor(filenames.indexOf(chosen) / pageSize));
     const root = el("div", "", "qg qg-gallery");
     const search = el("input");
@@ -249,10 +678,11 @@ function inputGallery(ctx, request, failed) {
       }
     };
     use.onclick = () => {
-      if (active !== modal || !chosen || !select.isConnected || select.disabled)
+      if (active !== modal || !chosen || !(select ?? trigger).isConnected || select?.disabled)
         return;
       modal.dismiss();
-      select.value = chosen;
+      if (select)
+        select.value = chosen;
       apply(chosen);
     };
     let queue = [];
@@ -450,6 +880,97 @@ function imagePicker(ctx, uid, lookup, changed) {
   };
 }
 
+// src/generation-dialog.ts
+function generationDialog(ctx, { title, maxHeight, root, status, onDismiss }) {
+  let modal;
+  let running = false;
+  const reviewClose = el("button", "×", "qg-portrait-close");
+  reviewClose.type = "button";
+  reviewClose.setAttribute("aria-label", "Close review");
+  reviewClose.onclick = () => {
+    if (!running)
+      modal?.dismiss();
+  };
+  const closeRow = el("div", "", "qg-review-close-row");
+  closeRow.append(reviewClose);
+  root.prepend(closeRow);
+  const review = Array.from(root.childNodes);
+  function mount(width) {
+    const previous = modal;
+    const next = ctx.ui.showModal({ title, width, maxHeight, persistent: true });
+    modal = next;
+    next.onDismiss(() => {
+      if (modal !== next)
+        return;
+      modal = undefined;
+      running = false;
+      onDismiss();
+    });
+    next.root.append(root);
+    previous?.dismiss();
+  }
+  function start(kind) {
+    mount(460);
+    running = true;
+    const close = el("button", "×", "qg-portrait-close");
+    close.setAttribute("aria-label", "Close " + kind + " generation");
+    const stop = el("button", kind === "portrait" ? "Cancel generation" : "Cancel");
+    const confirm = el("button", "Cancel generation", "qg-danger");
+    const resume = el("button", "Continue generating", "qg-primary");
+    const actions = el("div", "", "qg-actions");
+    const question = el("div", "", "qg-cancel-question");
+    question.setAttribute("role", "alert");
+    question.append(el("strong", "Cancel " + kind + " generation?"), el("p", kind === "portrait" ? "Closing this window will request cancellation of the current portrait." : "Generation continues while you decide. Cancelling closes Scene and discards your draft."));
+    function showProgress(asking) {
+      if (!running)
+        return;
+      if (asking) {
+        root.replaceChildren(status, question, actions);
+        actions.replaceChildren(confirm, resume);
+        resume.focus();
+      } else {
+        root.replaceChildren(close, status, actions);
+        actions.replaceChildren(stop);
+        stop.focus();
+      }
+    }
+    close.onclick = stop.onclick = () => showProgress(true);
+    resume.onclick = () => showProgress(false);
+    confirm.onclick = () => {
+      if (running && root.contains(confirm))
+        modal?.dismiss();
+    };
+    root.onkeydown = (event) => {
+      const asking = root.contains(question);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.repeat)
+          showProgress(!asking);
+      } else if (event.key === "Tab") {
+        event.preventDefault();
+        const [first, second] = asking ? [confirm, resume] : [close, stop];
+        if (event.target === first)
+          second.focus();
+        else
+          first.focus();
+      }
+    };
+    showProgress(false);
+  }
+  function finish() {
+    if (!running)
+      return;
+    running = false;
+    root.onkeydown = null;
+    root.replaceChildren(...review);
+    try {
+      mount(680);
+    } catch {}
+  }
+  return { open: () => mount(680), start, finish, close: () => modal?.dismiss() };
+}
+
 // src/progress.ts
 function generationProgress(ctx) {
   const label = el("div");
@@ -498,8 +1019,601 @@ function generationProgress(ctx) {
   return { show, clear };
 }
 
+// src/scene.ts
+var channel = "quick_gen:scene:";
+var fromSCE = (e) => e?.version === 1 && e.requester === "story_continuity_engine";
+function details(title, content, open = false) {
+  const group = el("details", "", "qg-scene-info");
+  group.open = open;
+  const body = typeof content === "string" ? el("div", content) : content;
+  if (typeof content !== "string")
+    content.setAttribute("aria-label", title);
+  group.append(el("summary", title), body);
+  return group;
+}
+function selectedReply(source) {
+  const group = details("Selected reply", source.text);
+  const summary = group.querySelector("summary");
+  const { swipeId, swipeCount } = source;
+  if (swipeCount && swipeCount > 1 && swipeId >= 0 && swipeId < swipeCount) {
+    summary.append(el("small", `Swipe ${swipeId + 1} of ${swipeCount}`, "qg-reply-swipe"));
+  }
+  const line = source.text.trim().replace(/\s+/g, " ");
+  const preview = Array.from(line).slice(0, 120).join("");
+  summary.append(el("span", preview + (preview.length < line.length ? "…" : ""), "qg-reply-snippet"));
+  return group;
+}
+function contextHint(limit, available) {
+  if (limit === 1)
+    return "Includes only this reply.";
+  const prior = limit - 1;
+  if (!available)
+    return `Includes this reply and up to ${prior} preceding ${prior === 1 ? "message" : "messages"}.`;
+  if (available === 1)
+    return "Only this reply is available.";
+  if (available < limit)
+    return `Only ${available} messages are available, including this reply.`;
+  if (prior === 1)
+    return "Includes this reply and the preceding message.";
+  return `Includes this reply and the ${prior} preceding messages.`;
+}
+function sceneDialog(ctx, request, uid) {
+  let enabled = false;
+  let active;
+  const inChat = (session) => {
+    const chat = ctx.getActiveChat();
+    return chat.chatId === session.chatId && chat.characterId === session.cardId;
+  };
+  const emit = (event, data) => ctx.events.emit?.(channel + event, { version: 1, provider: "quick_gen", ...data });
+  function open(event) {
+    if (!fromSCE(event) || !event.source || !Array.isArray(event.source.characters) || !event.requestId)
+      return;
+    const { chatId, requestId, source } = event;
+    const reply = (status, error) => emit("result", { chatId, requestId, status, error });
+    const { characterId: cardId, chatId: activeChatId } = ctx.getActiveChat();
+    if (!enabled || active || !chatId || chatId !== activeChatId)
+      return reply("error", "Reopen Scene in the active chat.");
+    const session = { chatId, cardId, requestId, close: () => dialog.close() };
+    const current = () => active === session && inChat(session);
+    const pending = new Map;
+    function action(action, data = {}) {
+      const actionId = uid();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => pending.get(actionId)?.({ data: null, error: "SCE did not respond. Reopen Scene." }), action === "prompt" ? 305000 : 25000);
+        pending.set(actionId, (response) => {
+          clearTimeout(timer);
+          pending.delete(actionId);
+          if (response.error)
+            reject(new Error(response.error));
+          else
+            resolve(response.data);
+        });
+        emit("action", { requestId, chatId, actionId, action, ...data });
+      });
+    }
+    const offResponse = ctx.events.on(channel + "response", (value) => {
+      const response = value;
+      if (current() && fromSCE(response) && response.requestId === requestId && response.chatId === chatId)
+        pending.get(response.actionId)?.(response);
+    });
+    const root = el("div", "", "qg qg-portrait qg-scene");
+    const form = el("fieldset");
+    const status = el("div", "Loading workflows…", "qg-status");
+    const actions = el("div", "", "qg-actions");
+    const preview = el("div", "", "qg-scene-preview");
+    const cancel = el("button", "Cancel");
+    const generate = el("button", "Generate Image", "qg-primary");
+    generate.disabled = true;
+    actions.append(cancel, generate);
+    root.append(form, status, preview, actions);
+    const message = (text, error = false) => {
+      status.setAttribute("role", error ? "alert" : "status");
+      status.textContent = text;
+      status.hidden = !text;
+    };
+    const failed = (reason) => {
+      if (current())
+        message(reason instanceof Error ? reason.message : String(reason), true);
+    };
+    const progress = generationProgress(ctx);
+    const gallery = inputGallery(ctx, request, failed);
+    let update = () => {};
+    const picker = imagePicker(ctx, uid, (imageId) => request("qg_source_image", { imageId }), () => update());
+    let jobId = "";
+    let busy = false;
+    function stop() {
+      progress.clear();
+      if (jobId)
+        request("qg_scene_cancel", { jobId }).catch(() => {});
+      jobId = "";
+    }
+    function onDismiss() {
+      if (active !== session)
+        return;
+      active = undefined;
+      stop();
+      offResponse();
+      for (const finish of pending.values())
+        finish({ data: null, error: "Scene closed." });
+      gallery.close();
+      picker.destroy();
+      reply("closed");
+    }
+    const dialog = generationDialog(ctx, { title: "QuickGen · Scene", maxHeight: 850, root, status, onDismiss });
+    try {
+      dialog.open();
+    } catch (reason) {
+      offResponse();
+      picker.destroy();
+      reply("error", String(reason));
+      return;
+    }
+    active = session;
+    cancel.onclick = session.close;
+    reply("opened");
+    picker.probe();
+    const step = { ...emptyStep("image"), bypassLoras: true };
+    let data;
+    const preferenceHint = el("small", "", "qg-scene-preferences");
+    preferenceHint.setAttribute("role", "status");
+    let saveRevision = 0;
+    async function remember(contextOnly = false) {
+      if (!current() || !cardId)
+        return;
+      const revision = ++saveRevision;
+      const { connectionId, workflowId, presetId } = step;
+      const connection = data.catalog.connections.find((c) => c.id === connectionId);
+      const workflow = workflows(connection).find((w) => w.id === workflowId);
+      if (!contextOnly && !workflow?.config.field_mappings.some((m) => m.mappedAs === "positive_prompt")) {
+        preferenceHint.textContent = "Select a compatible workflow to save these choices.";
+        return;
+      }
+      preferenceHint.textContent = "Saving choices for this character…";
+      try {
+        await request("qg_scene_save", contextOnly ? { cardId, contextMessages: limit } : { cardId, selection: { connectionId, workflowId, presetId } });
+        if (current() && saveRevision === revision)
+          preferenceHint.textContent = contextOnly ? "Context message count saved for this character." : "Connection, workflow and preset saved for this character.";
+      } catch {
+        if (current() && saveRevision === revision)
+          preferenceHint.textContent = "Could not save these choices. You can still use them in this scene.";
+      }
+    }
+    let asset;
+    let fieldsOpen;
+    let referencesOpen = true;
+    const portraits = scenePortraits(step, request, (characterId, origin) => action("assignment", { characterId, origin }));
+    const livingControls = new Map;
+    const subjectsByInput = new Map;
+    const cast = new Set(source.characters.map((c) => c.id));
+    let limit = source.tracked ? 3 : 1;
+    let includeVisual = source.tracked;
+    let confirmed = source.tracked;
+    let guide = true;
+    let dirty = false;
+    const excerpt = selectedReply(source);
+    const directions = el("textarea");
+    directions.placeholder = "Framing, camera angle, lighting…";
+    const instructions = details("Additional instructions", directions);
+    const positive = el("textarea");
+    positive.rows = 5;
+    positive.placeholder = "Generate a draft or enter your own image prompt.";
+    positive.oninput = () => {
+      step.prompt = positive.value;
+      dirty = true;
+      update();
+    };
+    const negative = el("textarea");
+    negative.oninput = () => {
+      step.negativePrompt = negative.value;
+      dirty = true;
+      update();
+    };
+    const positiveGroup = details("Positive prompt", positive, true);
+    const negativeGroup = details("Negative prompt", negative);
+    const macroWarning = el("p", "", "qg-scene-macro-warning");
+    macroWarning.setAttribute("role", "status");
+    macroWarning.hidden = true;
+    const build = el("button", "Generate Prompt", "qg-outline");
+    const controls = el("div", "", "qg-reference-buttons");
+    controls.append(build);
+    function checkbox(label, checked, set) {
+      const wrapper = el("label", "", "qg-check");
+      const box = el("input");
+      box.type = "checkbox";
+      box.checked = checked;
+      box.onchange = () => {
+        set(box.checked);
+        update();
+      };
+      wrapper.append(box, document.createTextNode(label));
+      return wrapper;
+    }
+    async function run(label, task, generation) {
+      if (busy || !current())
+        return;
+      busy = true;
+      cancel.textContent = "Cancel";
+      update();
+      message(label);
+      try {
+        if (generation)
+          dialog.start(generation);
+        await task();
+      } catch (error) {
+        stop();
+        failed(error);
+      } finally {
+        busy = false;
+        if (current()) {
+          if (generation)
+            dialog.finish();
+          cancel.textContent = preview.childElementCount ? "Close" : "Cancel";
+          update();
+          if (generation === "prompt")
+            positive.focus();
+          if (generation === "scene") {
+            generate.focus();
+            preview.querySelector("img")?.scrollIntoView?.({ block: "nearest" });
+          }
+        }
+      }
+    }
+    function choose(connectionId, workflowId) {
+      Object.assign(step, { connectionId, workflowId, fields: {}, source: "none", outputNodeId: "" });
+      if (!workflowId) {
+        const connection = data.catalog.connections.find((c) => c.id === connectionId);
+        step.workflowId = sceneWorkflow(connection)?.id ?? "";
+      }
+      asset = undefined;
+      fieldsOpen = undefined;
+      subjectsByInput.clear();
+      portraits.reset();
+      referencesOpen = true;
+      render();
+      remember();
+    }
+    function render() {
+      gallery.close();
+      form.replaceChildren();
+      const { catalog } = data;
+      const connection = catalog.connections.find((c) => c.id === step.connectionId);
+      const workflow = workflows(connection).find((w) => w.id === step.workflowId);
+      const preset = catalog.presets.find((p) => p.id === step.presetId);
+      const selectors = el("div", "", "qg-pair");
+      workflowSelectors(selectors, step, catalog, choose);
+      form.append(selectors, control("Main Preset", select([
+        { value: "", label: "Manual prompt" },
+        ...catalog.presets.map((p) => ({ value: p.id, label: p.name }))
+      ], step.presetId, (id) => {
+        step.presetId = id;
+        if (!dirty) {
+          step.prompt = "";
+          step.negativePrompt = catalog.presets.find((p) => p.id === id)?.negativePrompt ?? "";
+        }
+        render();
+        remember();
+      })));
+      form.append(preferenceHint);
+      if (preset)
+        form.append(details("View preset instructions", preset.prompt || "Empty preset"));
+      form.append(excerpt);
+      if (source.warning)
+        form.append(el("p", source.warning));
+      if (source.tracked) {
+        const hint = el("small", contextHint(limit, source.availableContext), "qg-context-hint");
+        hint.setAttribute("role", "status");
+        const context = control("Context messages", select([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => ({ value: String(n), label: String(n) })), String(limit), (v) => {
+          limit = Number(v);
+          hint.textContent = contextHint(limit, source.availableContext);
+          remember(true);
+        }));
+        context.className = "qg-scene-context";
+        form.append(context, hint);
+        form.append(checkbox("Include tracked scene details", includeVisual, (v) => {
+          includeVisual = v;
+        }));
+        const subjects = el("div", "", "qg-reference-buttons");
+        for (const c of source.characters)
+          subjects.append(checkbox(c.name, cast.has(c.id), (selected) => {
+            if (selected) {
+              cast.add(c.id);
+              if (source.characters.length === 1 && subjectsByInput.size === 1)
+                subjectsByInput.clear();
+            } else
+              cast.delete(c.id);
+            render();
+          }));
+        form.append(subjects, details("Tracked scene details", source.visual));
+      } else
+        form.append(checkbox("Use this message only", confirmed, (v) => {
+          confirmed = v;
+        }));
+      const mapped = workflowFields(step, connection, workflow, (changed) => {
+        if (changed)
+          render();
+      }, gallery, true);
+      mapped.fields.open = fieldsOpen ?? false;
+      mapped.fields.ontoggle = () => {
+        if (mapped.fields.isConnected)
+          fieldsOpen = mapped.fields.open;
+      };
+      const references = sceneReferences(workflow, mapped.imageRows, subjectsByInput, cast);
+      let living;
+      if (connection && mapped.imageRows.length && connection.canPreviewInputs !== false) {
+        living = livingControls.get(connection.id);
+        if (!living) {
+          const saved = data.livingCast.find((s) => s.connectionId === connection.id);
+          living = livingCastControl(connection, saved, request, () => {
+            portraits.refresh();
+            render();
+          }, () => run("Refreshing portraits…", async () => {
+            await request("qg_saved_portraits", { connectionId: connection.id, workflowId: step.workflowId });
+            if (current()) {
+              portraits.refresh();
+              render();
+            }
+          }));
+          livingControls.set(connection.id, living);
+        }
+      }
+      portraits.beginRender(living?.origins() ?? []);
+      let browser;
+      const hint = el("small");
+      if (references.length && connection && workflow) {
+        const section = el("details", "", "qg-scene-references");
+        section.open = referencesOpen;
+        section.ontoggle = () => {
+          if (section.isConnected)
+            referencesOpen = section.open;
+        };
+        section.append(el("summary", "Reference images · " + references.length));
+        if (living)
+          section.append(living.root);
+        const people = source.characters.filter((c) => cast.has(c.id));
+        for (const [index, ref] of references.entries()) {
+          const card = el("div", "", "qg-scene-slot");
+          const title = "Reference " + (index + 1);
+          card.setAttribute("role", "group");
+          card.setAttribute("aria-label", title);
+          const header = el("div", "", "qg-slot-heading");
+          const heading = el("strong", title);
+          header.append(heading);
+          if (source.characters.length === 1 && references.length === 1 && ref.characterId)
+            header.append(el("span", people[0].name));
+          else if (people.length) {
+            const subject = select([{ value: "", label: "No character" }, ...people.map((c) => ({ value: c.id, label: c.name }))], ref.characterId, (id) => {
+              subjectsByInput.set(ref.key, id);
+              render();
+            });
+            subject.querySelector("select").setAttribute("aria-label", title + " character");
+            header.append(control("Character", subject));
+          }
+          card.append(header);
+          if (ref.browser) {
+            const bar = el("div", "", "qg-reference-row");
+            browser = el("button", "Image Browser", "qg-outline");
+            browser.onclick = async () => {
+              try {
+                const result = await picker.pick(step.source);
+                if (result && current()) {
+                  asset = result;
+                  step.source = result.id;
+                  render();
+                }
+              } catch (e) {
+                failed(e);
+              }
+            };
+            if (asset) {
+              const img = el("img");
+              img.src = "/api/v1/images/" + encodeURIComponent(asset.id) + "?size=sm";
+              img.alt = "Image Browser reference";
+              const clear = el("button", "Clear");
+              clear.onclick = () => {
+                portraits.clear(ref.key, ref.characterId);
+                step.source = "none";
+                asset = undefined;
+                render();
+              };
+              bar.append(img, clear);
+            }
+            bar.append(browser, hint);
+            card.append(bar);
+          }
+          if (ref.row) {
+            const { group } = ref.row;
+            const override = ref.browser && !!asset;
+            if (override) {
+              group.querySelector(".qg-load-image").hidden = true;
+              heading.textContent = title + " · " + ref.row.field.label;
+            }
+            const portrait = portraits.reference(connection, ref.key, ref.characterId, override, () => {
+              if (ref.browser) {
+                step.source = "none";
+                asset = undefined;
+              }
+              render();
+            }, () => update());
+            portraitFiles(step, connection, [ref.row], gallery, request, () => {
+              if (!Object.hasOwn(step.fields, ref.key))
+                portraits.clear(ref.key, ref.characterId);
+              if (step.source === "none")
+                asset = undefined;
+              render();
+            }, portrait);
+            card.append(group);
+          }
+          section.append(card);
+        }
+        if (mapped.imageRows.length) {
+          const refresh = el("button", "Refresh ComfyUI images", "qg-outline");
+          refresh.onclick = () => run("Refreshing images…", async () => {
+            connection.inputImages = await request("qg_refresh_input_images", { connectionId: connection.id, workflowId: workflow.id }, 40000);
+            if (current()) {
+              portraits.refresh();
+              render();
+            }
+          });
+          section.append(refresh);
+        }
+        section.append(checkbox("Use references for identity and the scene for clothing and pose", guide, (v) => {
+          guide = v;
+        }));
+        form.append(section);
+      }
+      if (preset?.mode === "parsed_custom")
+        form.append(instructions);
+      build.textContent = preset?.mode === "custom" ? "Apply Prompt" : "Generate Prompt";
+      controls.hidden = !preset;
+      if (preset && !preset.prompt?.trim())
+        form.append(el("p", "This preset has no instructions. Choose another or enter a manual prompt."));
+      positive.value = step.prompt;
+      form.append(controls, positiveGroup);
+      const hasNegativePrompt = workflow?.config.field_mappings.some((m) => m.mappedAs === "negative_prompt");
+      if (hasNegativePrompt) {
+        negative.value = step.negativePrompt;
+        form.append(negativeGroup);
+      }
+      form.append(macroWarning);
+      const options = el("details");
+      options.append(el("summary", "Run options"));
+      runOptions(options, step, "image", workflow, () => {});
+      if (mapped.count)
+        form.append(mapped.fields);
+      form.append(options);
+      const problem = !workflow ? "Choose a saved ComfyUI workflow." : !workflow.config.field_mappings.some((m) => m.mappedAs === "positive_prompt") ? "Map a positive prompt in ImgGen." : "";
+      message(problem || (step.prompt ? "Review the draft before generating. Changes to scene inputs require a new prompt." : "Preview only · The original reply stays unchanged."), !!problem);
+      update = () => {
+        form.disabled = busy || picker.busy;
+        generate.disabled = portraits.pending || !!problem || !confirmed || !step.prompt.trim() || form.disabled;
+        build.disabled = portraits.pending || !confirmed || !preset?.prompt?.trim() || form.disabled;
+        const fieldsWithMacros = [
+          hasLiveMacro(step.prompt) && "Positive prompt",
+          hasNegativePrompt && hasLiveMacro(step.negativePrompt) && "Negative prompt"
+        ].filter(Boolean);
+        const warning = fieldsWithMacros.length ? "Live macros in " + fieldsWithMacros.join(" and ") + " may expand during image generation." : "";
+        if (macroWarning.textContent !== warning)
+          macroWarning.textContent = warning;
+        macroWarning.hidden = !warning;
+        if (browser) {
+          picker.update(browser, hint);
+          if (!data.canReadImages) {
+            browser.disabled = true;
+            hint.textContent = "Grant QuickGen Images permission.";
+          } else if (!browser.disabled && asset)
+            hint.textContent = asset.original_filename;
+          else if (!browser.disabled && mapped.imageRows.some((r) => r.field.semantic === "init_image"))
+            hint.textContent = "Choose a library image to replace the ComfyUI input below.";
+        }
+      };
+      update();
+      build.onclick = () => run(preset?.mode === "custom" ? "Resolving preset…" : "Generating prompt with SCE…", async () => {
+        const result = await action("prompt", { input: {
+          instructions: preset?.prompt,
+          negativePrompt: preset?.negativePrompt,
+          mode: preset?.mode,
+          characterIds: [...cast],
+          limit,
+          includeVisual,
+          messageOnly: !source.tracked,
+          ...sceneGuidance(references, portraits.selection(), source.characters, guide, preset?.mode === "parsed_custom" ? directions.value : "")
+        } });
+        if (!current())
+          return;
+        positive.value = step.prompt = result.prompt;
+        positiveGroup.open = true;
+        negative.value = step.negativePrompt = result.negativePrompt;
+        dirty = false;
+        message("Review the prompt before generating your preview.");
+      }, preset?.mode === "custom" ? undefined : "prompt");
+    }
+    generate.onclick = () => {
+      for (const input of form.querySelectorAll("input")) {
+        if (!input.checkValidity()) {
+          const group = input.closest("details");
+          if (group)
+            group.open = true;
+          input.reportValidity();
+          return;
+        }
+      }
+      run("Checking selected reply…", async () => {
+        await action("check");
+        if (!current())
+          return;
+        jobId = uid();
+        message("Generating scene…");
+        progress.show(status, jobId, chatId);
+        const result = await request("qg_scene_generate", { jobId, chatId, selection: { ...portraits.selection(), composition: "" } }, (step.timeoutSeconds + 60) * 1000);
+        if (!current())
+          return;
+        progress.clear();
+        const completed = jobId;
+        jobId = "";
+        const img = el("img");
+        img.alt = "Generated scene";
+        img.src = "/api/v1/images/" + encodeURIComponent(result.imageId);
+        const save = el("a", "Save image");
+        save.href = img.src;
+        save.download = "scene-" + result.imageId;
+        const insert = el("button", "Insert into chat");
+        insert.onclick = () => run("Inserting…", async () => {
+          if (!(await ctx.permissions.getGranted()).includes("chat_mutation") && !(await ctx.permissions.request(["chat_mutation"])).includes("chat_mutation"))
+            throw new Error("Grant Chat Mutation permission to insert.");
+          if (!current())
+            return;
+          await request("qg_scene_insert", { jobId: completed, chatId });
+          insert.disabled = true;
+          message("Inserted as a new message.");
+        });
+        preview.replaceChildren(img, save, insert);
+        message("Preview saved to Lumiverse. Insert adds a new message at the end of this chat.");
+        generate.textContent = "Regenerate";
+      }, "scene");
+    };
+    request("qg_scene_catalog", { cardId }).then((result) => {
+      if (!current())
+        return;
+      data = result;
+      const { catalog, selection } = data;
+      if (source.tracked)
+        limit = data.contextMessages ?? 3;
+      Object.assign(step, sceneDefaults(catalog, selection));
+      step.negativePrompt = catalog.presets.find((p) => p.id === step.presetId)?.negativePrompt ?? "";
+      preferenceHint.textContent = !cardId ? "No active character card. Choices apply to this scene only." : !selection ? "Connection, workflow, preset and context count are saved for this character." : selection.connectionId !== step.connectionId || selection.workflowId !== step.workflowId || selection.presetId !== step.presetId ? "Some saved choices are unavailable. Review the replacements before generating." : "Using this character’s saved connection, workflow and preset.";
+      render();
+    }).catch(failed);
+  }
+  const off = [
+    ctx.events.on(channel + "probe", () => emit("availability", { available: enabled })),
+    ctx.events.on(channel + "request", (event) => open(event)),
+    ctx.events.on(channel + "cancel", (event) => {
+      const m = event;
+      if (fromSCE(m) && active && m.requestId === active.requestId && m.chatId === active.chatId)
+        active.close();
+    }),
+    ctx.events.on("SPINDLE_EXTENSION_UNLOADED", (e) => {
+      if (e?.identifier === "story_continuity_engine")
+        active?.close();
+    })
+  ];
+  return {
+    ready(value) {
+      enabled = value && !!ctx.ui.showModal;
+    },
+    chatChanged() {
+      if (active && !inChat(active))
+        active.close();
+    },
+    destroy() {
+      active?.close();
+      off.forEach((remove) => remove?.());
+    }
+  };
+}
+
 // src/portrait.ts
-var channel = "quick_gen:portrait:";
+var channel2 = "quick_gen:portrait:";
 var requester2 = "story_continuity_engine";
 function portraitDialog(ctx, request, uid) {
   let active;
@@ -507,7 +1621,7 @@ function portraitDialog(ctx, request, uid) {
   let availability = "loading";
   function emit(event, data) {
     try {
-      ctx.events.emit?.(channel + event, { version: 1, provider: "quick_gen", ...data });
+      ctx.events.emit?.(channel2 + event, { version: 1, provider: "quick_gen", ...data });
     } catch (error) {
       if (!disposed)
         throw error;
@@ -526,7 +1640,6 @@ function portraitDialog(ctx, request, uid) {
       reply("error", { error: active ? "Close the current portrait review first." : "Reopen Living Cast in the active chat." });
       return;
     }
-    let modal;
     const root = el("div", "", "qg qg-portrait");
     const form = el("fieldset");
     const status = el("div", "Loading saved ComfyUI workflows…", "qg-status");
@@ -555,7 +1668,7 @@ function portraitDialog(ctx, request, uid) {
     const drafts = new Map;
     const key = (value) => JSON.stringify([value.connectionId, value.workflowId]);
     const current = () => active === session && !disposed && ctx.getActiveChat().chatId === chatId;
-    const session = { id: requestId, chatId, close: () => modal.dismiss() };
+    const session = { id: requestId, chatId, close: () => dialog.close() };
     const progress = generationProgress(ctx);
     function stopJob() {
       progress.clear();
@@ -563,34 +1676,28 @@ function portraitDialog(ctx, request, uid) {
         request("qg_portrait_cancel", { jobId }).catch(() => {});
       jobId = undefined;
     }
-    function mount(running) {
-      const previous = modal;
-      const next = ctx.ui.showModal({
-        title: "QuickGen · Portrait — " + name,
-        width: running ? 460 : 680,
-        maxHeight: 820,
-        persistent: running
-      });
-      modal = next;
-      next.onDismiss(() => {
-        if (modal !== next || active !== session)
+    const lookup = (imageId) => request("qg_source_image", { imageId });
+    const picker = imagePicker(ctx, uid, lookup, () => {
+      if (current())
+        updatePicker();
+    });
+    const dialog = generationDialog(ctx, {
+      title: "QuickGen · Portrait — " + name,
+      maxHeight: 820,
+      root,
+      status,
+      onDismiss() {
+        if (active !== session)
           return;
         active = undefined;
         gallery.close();
         picker.destroy();
         stopJob();
         reply("cancelled");
-      });
-      next.root.append(root);
-      previous?.dismiss();
-    }
-    const lookup = (imageId) => request("qg_source_image", { imageId });
-    const picker = imagePicker(ctx, uid, lookup, () => {
-      if (current())
-        updatePicker();
+      }
     });
     try {
-      mount(false);
+      dialog.open();
     } catch (reason) {
       picker.destroy();
       reply("error", { error: String(reason) });
@@ -599,51 +1706,6 @@ function portraitDialog(ctx, request, uid) {
     active = session;
     picker.probe();
     cancel.onclick = session.close;
-    const close = el("button", "×", "qg-portrait-close");
-    close.setAttribute("aria-label", "Close portrait generation");
-    const stop = el("button", "Cancel generation");
-    const confirm = el("button", "Cancel generation", "qg-danger");
-    const resume = el("button", "Continue generating", "qg-primary");
-    const question = el("div", "", "qg-cancel-question");
-    question.setAttribute("role", "alert");
-    question.append(el("strong", "Cancel portrait generation?"), el("p", "Closing this window will request cancellation of the current portrait."));
-    function showProgress(asking) {
-      if (!jobId || !current())
-        return;
-      if (asking) {
-        root.replaceChildren(status, question, actions);
-        actions.replaceChildren(confirm, resume);
-        resume.focus();
-      } else {
-        root.replaceChildren(close, status, actions);
-        actions.replaceChildren(stop);
-        stop.focus();
-      }
-    }
-    close.onclick = stop.onclick = () => showProgress(true);
-    resume.onclick = () => showProgress(false);
-    confirm.onclick = () => {
-      if (jobId && current() && root.contains(confirm))
-        session.close();
-    };
-    root.onkeydown = (event) => {
-      if (!jobId || !current())
-        return;
-      const asking = root.contains(question);
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        if (!event.repeat)
-          showProgress(!asking);
-      } else if (event.key === "Tab") {
-        event.preventDefault();
-        const [first, second] = asking ? [confirm, resume] : [close, stop];
-        if (event.target === first)
-          second.focus();
-        else
-          first.focus();
-      }
-    };
     reply("opened");
     cancel.focus();
     function message(text, error = false) {
@@ -664,6 +1726,11 @@ function portraitDialog(ctx, request, uid) {
       const draft = drafts.get(key(next));
       const saved = data.preferences.find((p) => p.connectionId === next.connectionId && p.workflowId === next.workflowId);
       step = draft?.step ?? { ...next, ...saved, fields: { ...saved?.fields } };
+      if (!draft && restored?.connectionId === step.connectionId && restored.workflowId === step.workflowId) {
+        for (const [k, v] of Object.entries(restored.files ?? {}))
+          if (isPortraitFile(v))
+            step.fields[k] = v;
+      }
       composition = draft?.composition ?? saved?.composition ?? portraitComposition;
       render();
     }
@@ -690,6 +1757,8 @@ function portraitDialog(ctx, request, uid) {
           const value = step.fields[field.key] ?? field.value;
           if (typeof value !== "string" || !value.trim())
             return false;
+          if (isPortraitFile(value))
+            return true;
           if (connection?.inputImages !== undefined || field.options.length)
             return field.options.includes(value);
           return true;
@@ -790,13 +1859,22 @@ function portraitDialog(ctx, request, uid) {
           validate();
         };
       }
-      const { fields, controls } = workflowFields(step, connection, workflow, (imageChanged) => {
+      const { fields, imageRows } = workflowFields(step, connection, workflow, (imageChanged) => {
         if (imageChanged) {
           syncPrompt();
           validate();
+          if (form.querySelector(".qg-files img"))
+            render();
         }
       }, gallery);
-      if (connection && workflow && controls.some((field) => field.inputImage)) {
+      if (connection && workflow && imageRows.length) {
+        portraitFiles(step, connection, imageRows, gallery, request, () => {
+          if (step.source === "none") {
+            referenceId = "";
+            reference = undefined;
+          }
+          render();
+        }, incoming.assignment);
         const refresh = el("button", "Refresh ComfyUI images");
         refresh.type = "button";
         refresh.onclick = async () => {
@@ -842,14 +1920,13 @@ function portraitDialog(ctx, request, uid) {
       }
       gallery.close();
       try {
-        mount(true);
+        dialog.start("portrait");
       } catch (reason) {
         failed(reason);
         return;
       }
       jobId = uid();
       message("Generating portrait…");
-      showProgress(false);
       try {
         progress.show(status, jobId, chatId);
         const result = await request("qg_portrait_generate", {
@@ -863,11 +1940,13 @@ function portraitDialog(ctx, request, uid) {
         jobId = undefined;
         active = undefined;
         picker.destroy();
-        modal.dismiss();
+        dialog.close();
+        const files = Object.fromEntries(Object.entries(step.fields).filter(([, value]) => isPortraitFile(value)));
         reply("selected", {
           imageId: result.imageId,
           editedPrompt: description,
           ...referenceMode && { reference: {
+            ...Object.keys(files).length && { files },
             ...step.source !== "none" && { imageId: step.source },
             prompt: referencePrompt,
             connectionId: step.connectionId,
@@ -878,11 +1957,7 @@ function portraitDialog(ctx, request, uid) {
         if (!current())
           return;
         stopJob();
-        actions.replaceChildren(cancel, generate);
-        root.replaceChildren(form, status, actions);
-        try {
-          mount(false);
-        } catch {}
+        dialog.finish();
         updatePicker();
         failed(reason);
         generate.focus();
@@ -906,9 +1981,9 @@ function portraitDialog(ctx, request, uid) {
     }).catch(failed);
   }
   const off = [
-    ctx.events.on(channel + "probe", announce),
-    ctx.events.on(channel + "request", open),
-    ctx.events.on(channel + "cancel", (payload) => {
+    ctx.events.on(channel2 + "probe", announce),
+    ctx.events.on(channel2 + "request", open),
+    ctx.events.on(channel2 + "cancel", (payload) => {
       const event = payload;
       if (event?.version === 1 && event.requester === requester2 && active && active.id === event.requestId && active.chatId === event.chatId)
         active.close();
@@ -970,7 +2045,8 @@ var styles = `
 .qg .qg-select::after {content:''; position:absolute; right:14px; top:50%; width:7px; height:7px; border-right:1.5px solid var(--qg-muted); border-bottom:1.5px solid var(--qg-muted); transform:translateY(-70%) rotate(45deg); pointer-events:none}
 .qg input:disabled,.qg select:disabled,.qg textarea:disabled {opacity:.5; cursor:not-allowed}
 @media(max-width:700px) {.qg{padding:12px}}
-.qg-load-image {display:flex; align-items:flex-end; gap:6px; margin-bottom:16px; min-width:0}
+.qg-image-field {min-width:0; margin-bottom:16px}
+.qg-load-image {display:flex; align-items:flex-end; gap:6px; min-width:0}
 .qg-load-image label {min-width:0; flex:1; margin:0}
 .qg .qg-preview-button {display:grid; place-items:center; padding:8px; height:38px; width:38px}
 .qg-preview-button svg {width:19px; height:19px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linejoin:round; stroke-linecap:round}
@@ -1004,9 +2080,63 @@ var styles = `
 .qg-portrait .qg-status {overflow-wrap:anywhere}
 .qg-portrait .qg-portrait-close {float:right; font-size:22px; line-height:1; margin:4px 4px 0 8px; border:0; min-width:36px}
 .qg-portrait .qg-portrait-close + .qg-status {margin-top:0; padding-right:52px}
+.qg-portrait .qg-review-close-row {position:sticky; top:0; z-index:2; display:flex; justify-content:flex-end; background:var(--lumiverse-bg)}
+.qg-portrait .qg-review-close-row .qg-portrait-close {margin:0}
 .qg-portrait .qg-cancel-question {margin-top:16px}
 .qg-portrait .qg-cancel-question p {margin:5px 0 0}
 .qg-portrait .qg-actions button {min-width:92px}
+.qg-files {display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:7px; font-size:13px; overflow-wrap:anywhere}
+.qg-files>div {min-width:0; flex:1 1 160px}
+.qg-files img {width:52px; height:62px; object-fit:contain; border-radius:6px; background:var(--lumiverse-bg)}
+.qg-files strong,.qg-files small:not(:empty) {display:block; margin:4px 0; font-weight:500}
+.qg .qg-files .qg-reference-buttons {margin:0; gap:6px}
+.qg .qg-files button {white-space:normal; padding:6px 10px; font-size:12px}
+.qg-scene label.qg-scene-context,.qg-slot-heading,.qg-slot-heading label {display:flex;align-items:center;gap:12px;margin:0}
+.qg-scene label.qg-scene-context {justify-content:space-between;padding:8px 0 3px}
+.qg-scene .qg-context-hint {display:block;line-height:1.5;margin-bottom:10px}
+.qg-scene .qg-scene-context>span,.qg-scene .qg-slot-heading label>span {margin:0}
+.qg-scene-context .qg-select {flex:0 0 5.2em}
+.qg-scene .qg-scene-context select {min-height:32px;padding:6px 28px 6px 10px}
+.qg-scene details.qg-scene-references[open] {display:block}
+.qg-living-cast {margin-bottom:12px}
+.qg-living-address {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.qg-living-address[hidden] {display:none}
+.qg-living-address input {flex:1 1 215px}
+.qg-living-address small {flex-basis:100%;line-height:1.4}
+.qg-living-cast>small:not(:empty) {display:block;margin:6px 0}
+.qg-living-cast input[aria-invalid=true] {border-color:var(--lumiverse-danger,#ef7676)}
+.qg-scene-references>summary {font-size:13px;font-weight:500}
+.qg-scene-slot {border:1px solid var(--qg-border);border-radius:10px;padding:12px;margin-bottom:10px;overflow-wrap:anywhere;background:var(--lumiverse-fill-subtle);font-size:13px}
+.qg-slot-heading {flex-wrap:wrap;justify-content:space-between;margin-bottom:9px}
+.qg-slot-heading label {flex:0 1 60%;gap:8px;flex-wrap:wrap}
+.qg-slot-heading .qg-select {min-width:0;flex:1 1 100px}
+.qg-slot-heading select {min-height:32px;padding-block:6px}
+.qg-scene-slot .qg-image-field {margin:0}
+.qg-scene-slot .qg-load-image[hidden] {display:none}
+.qg-scene-slot .qg-reference-row {margin:0;padding:0;border:0;background:none;gap:8px}
+.qg-scene-slot .qg-reference-row small {flex:1 1 140px}
+.qg-scene-slot .qg-reference-row+.qg-image-field .qg-load-image {margin-top:10px}
+.qg-scene-references button:not(.qg-preview-button) {font-size:12px;padding:6px 10px}
+.qg .qg-scene-preferences {display:block; margin:-8px 0 12px; line-height:1.5}
+.qg-scene-info>div {white-space:pre-wrap;overflow-wrap:anywhere;max-height:170px;overflow:auto;padding:11px 12px;background:var(--lumiverse-fill-subtle);border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:14px}
+.qg-scene details.qg-scene-info[open] {display:block}
+.qg-scene details.qg-scene-info {padding:0; margin:0}
+.qg-scene .qg-scene-info>summary {margin:0; padding:11px 0; color:var(--lumiverse-text); font-size:13px; font-weight:500}
+.qg-scene .qg-reply-swipe {float:right;line-height:1.5;margin-left:8px;font-variant-numeric:tabular-nums}
+.qg-scene .qg-reply-snippet {display:block;clear:both;margin-top:5px;color:var(--qg-muted);font-size:12px;font-weight:400;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.qg-scene details[open]>summary>.qg-reply-snippet {display:none}
+.qg-scene .qg-scene-info>summary::marker {color:var(--lumiverse-primary,#a78bfa)}
+.qg-scene .qg-scene-info>summary:hover {color:var(--lumiverse-primary,#a78bfa)}
+.qg-scene .qg-scene-info>textarea {display:block; margin:0 0 12px}
+.qg-scene p.qg-scene-macro-warning {color:var(--lumiverse-danger,#f6a6a6); margin:0 0 12px}
+.qg-scene .qg-scene-info+label:not(.qg-check) {margin-top:5px}
+.qg-scene .qg-check {display:flex;align-items:center;gap:6px;margin:10px 0}
+.qg-scene .qg-reference-buttons {margin:6px 0 12px}
+.qg-scene .qg-reference-buttons[hidden] {display:none}
+.qg-scene-preview img {display:block;max-width:100%;max-height:440px;margin:10px auto;object-fit:contain}
+.qg-scene-preview a {color:var(--lumiverse-primary);margin-right:16px}
+.qg-scene .qg-reference-row {overflow-wrap:anywhere;font-size:13px}
+.qg-scene .qg-actions {flex-wrap:wrap}
 `;
 
 // src/frontend.ts
@@ -1056,6 +2186,7 @@ function setup(ctx) {
   const progress = generationProgress(ctx);
   const gallery = inputGallery(ctx, request, showError);
   const portraits = portraitDialog(ctx, request, uid);
+  const scenes = sceneDialog(ctx, request, uid);
   const offBackend = ctx.onBackendMessage((payload) => {
     const message = payload;
     if (message.requestId) {
@@ -1246,8 +2377,16 @@ function setup(ctx) {
       if (step.source !== "none")
         panel.append(el("small", "The source image override replaces the workflow’s Load Image value."));
     }
-    const { fields, controls } = workflowFields(step, connection, workflow, changed, gallery);
-    if (connection && workflow && controls.some((field) => field.inputImage)) {
+    const { fields, imageRows } = workflowFields(step, connection, workflow, (imageChanged) => {
+      changed(imageChanged);
+      if (imageChanged && panel.querySelector(".qg-files img"))
+        render();
+    }, gallery);
+    if (connection && workflow && imageRows.length) {
+      portraitFiles(step, connection, imageRows, gallery, request, () => {
+        render();
+        changed(true);
+      });
       const refreshImages = button(refreshingInputImages ? "Refreshing ComfyUI images…" : "Refresh ComfyUI images", async () => {
         if (refreshingInputImages)
           return;
@@ -1499,6 +2638,7 @@ function setup(ctx) {
       return;
     state = next;
     portraits.ready(next.supported, !!next.catalog);
+    scenes.ready(next.supported && !!next.catalog);
     unavailableMedia.clear();
     draft = clone(state.settings);
     const step = draft.step;
@@ -1511,18 +2651,23 @@ function setup(ctx) {
     if (selectedDefault && state.selectedSource?.id !== step.source)
       loadSelectedSource(step);
   }
-  const offChat = ctx.events.on("CHAT_SWITCHED", () => {
+  let lastChat = ctx.getActiveChat().chatId;
+  function chatChanged() {
     portraits.chatChanged();
+    scenes.chatChanged();
     gallery.close();
     picker.cancel();
-    renderStatus();
-  });
-  const offChatState = ctx.state?.subscribe("chat.active", () => {
-    portraits.chatChanged();
-    gallery.close();
-    picker.cancel();
-    renderStatus();
-  });
+    const id = ctx.getActiveChat().chatId;
+    if (draft && lastChat !== id) {
+      draft.step = withoutPortraits(draft.step);
+      draft.workflowImages = draft.workflowImages?.map((entry) => withoutPortraits(entry));
+      render();
+    } else
+      renderStatus();
+    lastChat = id;
+  }
+  const offChat = ctx.events.on("CHAT_SWITCHED", chatChanged);
+  const offChatState = ctx.state?.subscribe("chat.active", chatChanged);
   const offConnections = ctx.events.on("IMAGE_GEN_CONNECTION_CHANGED", () => {
     if (savedLabel)
       savedLabel.textContent = "Connections changed · click Refresh";
@@ -1537,6 +2682,7 @@ function setup(ctx) {
     progress.clear();
     gallery.close();
     portraits.destroy();
+    scenes.destroy();
     picker.destroy();
     clearTimeout(saveTimer);
     for (const callback of pending.values()) {

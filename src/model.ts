@@ -1,3 +1,5 @@
+import type { LivingCastSettings } from './living-cast'
+
 export type MediaKind = 'image' | 'video'
 export type Scalar = string | number | boolean
 export interface Mapping { nodeId: string; fieldName: string; mappedAs: string }
@@ -7,8 +9,8 @@ export interface WorkflowConfig {
   field_options?: Record<string, string[]>
 }
 export interface Workflow { id: string; name: string; config: WorkflowConfig }
-export interface Connection { id: string; name: string; provider: string; metadata: Record<string, unknown>; inputImages?: string[]; canPreviewInputs?: boolean }
-export interface Preset { id: string; name: string; mode: 'custom' | 'parsed_custom' }
+export interface Connection { id: string; name: string; provider: string; metadata: Record<string, unknown>; inputImages?: string[]; canPreviewInputs?: boolean; portraitOrigin?: string; verifiedPortraits?: string[] }
+export interface Preset { id: string; name: string; mode: 'custom' | 'parsed_custom'; prompt?: string; negativePrompt?: string }
 export interface Catalog { activeId: string | null; activeConnectionId: string | null; presets: Preset[]; connections: Connection[] }
 export interface Step {
   connectionId: string; workflowId: string; presetId: string
@@ -42,6 +44,31 @@ export function workflows(connection?: Connection): Workflow[] {
   if (Array.isArray(entries) && entries.length) return entries.filter((entry): entry is Workflow => !!entry?.id && !!entry?.config?.workflow_api_json)
   const config = connection?.metadata.comfyui as WorkflowConfig | undefined
   return config?.workflow_api_json ? [{ id: '__legacy__', name: 'Imported workflow', config }] : []
+}
+
+export type SceneSelection = Pick<Step, 'connectionId' | 'workflowId' | 'presetId'>
+export interface SceneCatalog { catalog: Catalog; livingCast: LivingCastSettings[]; selection: SceneSelection | null; contextMessages?: number; canReadImages: boolean }
+
+export function sceneWorkflow(connection?: Connection, preferredId?: string): Workflow | undefined {
+  const list = workflows(connection).filter(w => w.config.field_mappings?.some(m => m.mappedAs === 'positive_prompt'))
+  return list.find(w => w.id === preferredId)
+    ?? list.find(w => w.id === connection?.metadata.comfyui_active_workflow_id) ?? list[0]
+}
+
+// A workflow ID belongs to its connection. Never transplant a saved ID to a
+// fallback server, even when both happen to use the same ID (e.g. __legacy__).
+export function sceneDefaults(catalog: Catalog, saved?: SceneSelection | null): SceneSelection {
+  const { connections, presets } = catalog
+  const preferred = connections.find(c => c.id === saved?.connectionId)
+  const active = connections.find(c => c.id === catalog.activeConnectionId)
+  const connection = [preferred, active, ...connections].find(c => sceneWorkflow(c)) ?? active ?? connections[0]
+  const workflow = sceneWorkflow(connection, connection === preferred ? saved?.workflowId : undefined)
+  const preset = presets.find(p => p.id === saved?.presetId) ?? presets.find(p => p.id === catalog.activeId) ?? presets[0]
+  return {
+    connectionId: connection?.id ?? '', workflowId: workflow?.id ?? '',
+    // An explicitly selected Manual prompt is distinct from a missing preference.
+    presetId: saved?.presetId === '' ? '' : preset?.id ?? '',
+  }
 }
 
 export function supportsSourceImage(workflow?: Workflow): boolean {
@@ -106,6 +133,14 @@ export function normalizeRecipe(raw: unknown): Recipe {
   return { id: r.id, name: r.name.trim().slice(0, 100), image: normalizeStep(r.image, 'image'), video: normalizeStep(r.video, 'video') }
 }
 
+export const portraitFolder = 'LivingCast/portraits/'
+export const isPortraitFile = (value: unknown): value is string => typeof value === 'string' && /^LivingCast\/portraits\/[a-f0-9]{64}(?: \(\d+\))?\.(?:png|jpe?g|webp)$/.test(value)
+
+// Saved portraits belong to one review, never to the next subject or chat.
+export function withoutPortraits<T extends { fields: Record<string, Scalar> }>(step: T): T {
+  return { ...step, fields: Object.fromEntries(Object.entries(step.fields).filter(([, v]) => !isPortraitFile(v))) }
+}
+
 export function buildInput(step: Step, kind: MediaKind, catalog: Catalog, context: { chatId: string; jobId: string; sourceImageId?: string }) {
   const connection = catalog.connections.find((c) => c.id === step.connectionId)
   if (!connection || connection.provider !== 'comfyui') throw new Error('Choose an available ComfyUI connection.')
@@ -125,8 +160,10 @@ export function buildInput(step: Step, kind: MediaKind, catalog: Catalog, contex
     if (field.semantic === 'init_image' && sourceImageId) continue
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
     if (typeof value !== typeof field.value || (typeof value === 'number' && !Number.isFinite(value))) throw new Error(`Invalid value for ${field.label}.`)
-    if (field.inputImage && connection.inputImages !== undefined && !field.options.length) throw new Error('ComfyUI has no input images. Add an image and refresh the list.')
-    if (field.options.length && !field.options.includes(String(value))) throw new Error(`Choose an available value for ${field.label}.`)
+    const portrait = field.inputImage && String(value).startsWith(portraitFolder)
+    if (portrait && !connection.verifiedPortraits?.includes(String(value))) throw new Error('Portrait unavailable. Refresh Saved Portraits and choose another image.')
+    if (!portrait && field.inputImage && connection.inputImages !== undefined && !field.options.length) throw new Error('ComfyUI has no input images. Add an image and refresh the list.')
+    if (!portrait && field.options.length && !field.options.includes(String(value))) throw new Error(`Choose an available value for ${field.label}.`)
     if (field.semantic === 'custom') (patch.custom as Record<string, Scalar>)[field.key] = value
     else if (field.semantic === 'init_image') patch.init_image = value
     else (patch.node_fields as Record<string, Scalar>)[field.key] = value
@@ -186,13 +223,16 @@ export const portraitComposition = 'Solo upper-body portrait, facing the camera,
 export const portraitReferencePrompt = 'Create a portrait of the same person shown in the reference image. Preserve their identity, facial structure, facial features, eye color, skin tone, hairstyle, hair color, and distinctive characteristics. Maintain a faithful resemblance to the reference image.'
 export const portraitNegative = 'multiple people, cropped head, obstructed face, text, watermark'
 
-export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jobId: string) {
+export function hasLiveMacro(text: string) {
+  return /\{\{|<(?:user|char|bot)>/i.test(text)
+}
+
+export function portraitInput(raw: unknown, catalog: Catalog, chatId: string, jobId: string, scene = false) {
   const { step } = normalizeSettings({ kind: 'image', step: raw })
   const composition = (raw as Partial<PortraitSettings>)?.composition
-  if (typeof composition !== 'string' || !step.prompt.trim()) throw new Error('Enter a positive prompt for this portrait.')
-  // Native generation still expands macros in custom prompts. Keep the
-  // reviewed description literal, including when it came from tracked text.
-  if (/\{\{|<(?:user|char|bot)>/i.test([step.prompt, composition, step.negativePrompt].join('\n'))) {
+  if (typeof composition !== 'string' || !step.prompt.trim()) throw new Error(scene ? 'Enter a positive scene prompt.' : 'Enter a positive prompt for this portrait.')
+  // Native generation can expand macros. Scene warns during review and lets the user proceed.
+  if (!scene && [step.prompt, composition, step.negativePrompt].some(hasLiveMacro)) {
     throw new Error('Replace macros with plain text before generating a portrait.')
   }
   const { connectionId, workflowId, outputNodeId, timeoutSeconds } = step

@@ -1,5 +1,5 @@
 import type { inputGallery } from './input-gallery'
-import { fieldControls, workflows, type Catalog, type Connection, type MediaKind, type Scalar, type Step, type Workflow } from './model'
+import { isPortraitFile, fieldControls, workflows, type Catalog, type Connection, type FieldControl, type MediaKind, type Scalar, type Step, type Workflow } from './model'
 
 export const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') => {
   const node = document.createElement(tag)
@@ -38,14 +38,21 @@ export function workflowSelectors(panel: HTMLElement, step: Step, catalog: Catal
   panel.append(control('Workflow', select([{ value: '', label: 'Choose a saved workflow' }, ...list.map((w) => ({ value: w.id, label: w.name }))], step.workflowId, (value) => changeWorkflow(step.connectionId, value))))
 }
 
-export function workflowFields(step: Step, connection: Connection | undefined, workflow: Workflow | undefined, changed: (immediate?: boolean) => void, gallery: ReturnType<typeof inputGallery>) {
+export interface ImageRow { field: FieldControl; group: HTMLElement }
+
+export function workflowFields(step: Step, connection: Connection | undefined, workflow: Workflow | undefined, changed: (immediate?: boolean) => void, gallery: ReturnType<typeof inputGallery>, separateImages = false) {
   const controls = fieldControls(workflow, connection?.inputImages).filter((field) => (step.bypassLoras || !field.semantic.startsWith('lora_')))
+  const imageRows: ImageRow[] = []
   const fields = el('details')
   fields.open = true
-  fields.append(el('summary', `Workflow fields · ${controls.length}`))
-  if (!controls.length) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
+  const count = separateImages ? controls.filter(field => !field.inputImage).length : controls.length
+  fields.append(el('summary', `Workflow fields · ${count}`))
+  if (!count) fields.append(el('small', 'Map CUSTOM FIELDS in ImgGen when importing the workflow to expose more controls here.'))
   for (const field of controls) {
     const value = Object.hasOwn(step.fields, field.key) ? step.fields[field.key]! : field.value
+    if (field.inputImage && (connection?.inputImages !== undefined || field.options.length) && isPortraitFile(value) && !field.options.includes(value)) {
+      field.options = [value, ...field.options]
+    }
     const update = (value: Scalar) => { step.fields[field.key] = value; changed(field.imageChoice) }
     let node: HTMLElement
     if (field.inputImage && connection?.inputImages !== undefined) {
@@ -63,9 +70,14 @@ export function workflowFields(step: Step, connection: Connection | undefined, w
     }
     if (field.semantic === 'init_image' && step.source !== 'none') (node.querySelector('select') ?? node as HTMLInputElement).disabled = true
     const label = control(field.label, node)
+    if (!field.inputImage) { fields.append(label); continue }
+
+    // Keep the picker and the portrait controls in the same grid cell as their field.
+    const group = el('div', '', 'qg-image-field')
+    const row = el('div', '', 'qg-load-image')
+    row.append(label)
     const dropdown = node.querySelector('select')
-    if (field.inputImage && dropdown) {
-      const row = el('div', '', 'qg-load-image')
+    if (dropdown) {
       const button = el('button', '', 'qg-preview-button')
       button.type = 'button'
       button.title = connection?.canPreviewInputs === false ? 'Grant QuickGen the CORS Proxy permission to preview ComfyUI images'
@@ -81,11 +93,13 @@ export function workflowFields(step: Step, connection: Connection | undefined, w
       svg.append(path)
       button.append(svg)
       button.onclick = () => gallery.open(step, field, dropdown, button, update)
-      row.append(label, button)
-      fields.append(row)
-    } else fields.append(label)
+      row.append(button)
+    }
+    group.append(row)
+    if (!separateImages) fields.append(group)
+    imageRows.push({ field, group })
   }
-  return { fields, controls }
+  return { fields, imageRows, count }
 }
 
 export function runOptions(advanced: HTMLElement, step: Step, kind: MediaKind, workflow: Workflow | undefined, changed: () => void) {
